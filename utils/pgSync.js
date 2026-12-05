@@ -152,6 +152,11 @@ async function ensureTables(p) {
       created_at BIGINT,
       PRIMARY KEY (user_id, target_id, type)
     );
+    CREATE TABLE IF NOT EXISTS bondly_baileys_auth (
+      filename TEXT PRIMARY KEY,
+      content TEXT NOT NULL,
+      updated_at BIGINT
+    );
   `);
 
   const alterCols = [
@@ -368,6 +373,53 @@ function schedulePgSync() {
   }, 1200);
 }
 
+async function syncBaileysAuthToPg(authDir) {
+  const p = getSqlPool();
+  const fs = require('node:fs');
+  const path = require('node:path');
+  if (!p || !fs.existsSync(authDir)) return;
+  try {
+    const files = fs.readdirSync(authDir).filter((f) => f.endsWith('.json'));
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(authDir, file), 'utf8');
+      await p.query(
+        `INSERT INTO bondly_baileys_auth (filename, content, updated_at)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (filename) DO UPDATE SET content = EXCLUDED.content, updated_at = EXCLUDED.updated_at`,
+        [file, content, Date.now()]
+      );
+    }
+  } catch (err) {
+    console.error('[Neon/PG] syncBaileysAuth error:', err.message);
+  }
+}
+
+async function restoreBaileysAuthFromPg(authDir) {
+  const p = getSqlPool();
+  const fs = require('node:fs');
+  const path = require('node:path');
+  if (!p) return false;
+  try {
+    const rows = (await p.query('SELECT filename, content FROM bondly_baileys_auth')).rows;
+    if (rows.length === 0) return false;
+    if (!fs.existsSync(authDir)) fs.mkdirSync(authDir, { recursive: true });
+    for (const r of rows) {
+      fs.writeFileSync(path.join(authDir, r.filename), r.content, 'utf8');
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function clearBaileysAuthFromPg() {
+  const p = getSqlPool();
+  if (!p) return;
+  try {
+    await p.query('DELETE FROM bondly_baileys_auth');
+  } catch {}
+}
+
 async function initCloudSql() {
   const p = getSqlPool();
   if (!p) return;
@@ -558,5 +610,8 @@ module.exports = {
   syncPostToPg,
   deletePostFromPg,
   syncAllToPg,
-  schedulePgSync
+  schedulePgSync,
+  syncBaileysAuthToPg,
+  restoreBaileysAuthFromPg,
+  clearBaileysAuthFromPg
 };

@@ -1,8 +1,16 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const QRCode = require('qrcode');
+const { syncBaileysAuthToPg, clearBaileysAuthFromPg } = require('./pgSync');
 
 const AUTH_DIR = path.join(__dirname, '..', 'data', 'baileys_auth');
+let authSyncTimer = null;
+function scheduleAuthSync() {
+  clearTimeout(authSyncTimer);
+  authSyncTimer = setTimeout(() => {
+    syncBaileysAuthToPg(AUTH_DIR).catch(() => {});
+  }, 1500);
+}
 
 const silentLogger = {
   level: 'silent',
@@ -78,7 +86,10 @@ async function connectBaileys() {
         markOnlineOnConnect: false
       });
 
-      sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('creds.update', async () => {
+        await saveCreds();
+        scheduleAuthSync();
+      });
 
       sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
@@ -90,6 +101,7 @@ async function connectBaileys() {
         if (connection === 'open') {
           status = 'connected';
           latestQrDataUrl = null;
+          scheduleAuthSync();
           console.log('[Baileys] WhatsApp connected!');
         } else if (connection === 'close') {
           const code = lastDisconnect?.error?.output?.statusCode;
@@ -100,6 +112,7 @@ async function connectBaileys() {
           status = 'disconnected';
           if (loggedOut) {
             fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+            clearBaileysAuthFromPg();
             console.log('[Baileys] Session logged out and cleared.');
           } else {
             const delay = restartRequired ? 100 : 5000;
@@ -138,6 +151,7 @@ async function logoutBaileys() {
     if (fs.existsSync(AUTH_DIR)) {
       fs.rmSync(AUTH_DIR, { recursive: true, force: true });
     }
+    await clearBaileysAuthFromPg();
   }
   return getBaileysStatus();
 }

@@ -17,7 +17,7 @@ const db = require('./db');
 const { JWT_SECRET } = require('./middleware/auth');
 const { uploadDir } = require('./middleware/upload');
 const { securityHeaders, createRateLimiter } = require('./middleware/security');
-const { initCloudSql, schedulePgSync } = require('./utils/pgSync');
+const { initCloudSql, schedulePgSync, restoreBaileysAuthFromPg } = require('./utils/pgSync');
 
 const authRoutes = require('./routes/auth');
 const { router: messagingAuthRoutes } = require('./routes/messagingAuth');
@@ -297,10 +297,11 @@ io.on('connection', (socket) => {
 const PORT = process.env.PORT || 3000;
 (async () => {
   await initCloudSql().catch((err) => console.error('[Neon/PG] Startup sync skipped:', err.message));
+  const baileysAuthDir = path.join(__dirname, 'data', 'baileys_auth');
+  await restoreBaileysAuthFromPg(baileysAuthDir).catch(() => {});
   server.listen(PORT, () => {
     console.log(`Bondly backend running on http://localhost:${PORT}`);
-    const baileysAuthDir = path.join(__dirname, 'data', 'baileys_auth');
-    if (fs.existsSync(baileysAuthDir)) {
+    if (fs.existsSync(path.join(baileysAuthDir, 'creds.json'))) {
       const { connectBaileys } = require('./utils/baileysClient');
       connectBaileys().catch((err) => console.error('[Baileys] Auto-resume skipped:', err.message));
     }
