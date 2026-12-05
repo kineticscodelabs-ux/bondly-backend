@@ -374,12 +374,26 @@ router.post('/whatsapp/webhook', (req, res) => {
   res.sendStatus(200);
 });
 
-// 7. Protected Baileys WhatsApp Session Management
-router.get('/whatsapp/baileys/status', authMiddleware, (req, res) => {
+// 7. Admin-Only Baileys WhatsApp Session Management (fail-closed if ADMIN_SECRET unset)
+function requireAdminKey(req, res, next) {
+  const adminSecret = process.env.ADMIN_SECRET;
+  const provided = req.headers['x-admin-key'];
+  if (!adminSecret || typeof provided !== 'string') {
+    return res.status(403).json({ error: 'Admin authorization required' });
+  }
+  const a = Buffer.from(adminSecret);
+  const b = Buffer.from(provided);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(403).json({ error: 'Invalid admin key' });
+  }
+  next();
+}
+
+router.get('/whatsapp/baileys/status', requireAdminKey, (req, res) => {
   res.json(getBaileysStatus());
 });
 
-router.post('/whatsapp/baileys/connect', authMiddleware, async (req, res) => {
+router.post('/whatsapp/baileys/connect', requireAdminKey, async (req, res) => {
   try {
     const status = await connectBaileys();
     res.json(status);
@@ -388,7 +402,7 @@ router.post('/whatsapp/baileys/connect', authMiddleware, async (req, res) => {
   }
 });
 
-router.post('/whatsapp/baileys/logout', authMiddleware, async (req, res) => {
+router.post('/whatsapp/baileys/logout', requireAdminKey, async (req, res) => {
   const status = await logoutBaileys();
   res.json(status);
 });
