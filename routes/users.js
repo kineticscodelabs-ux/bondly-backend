@@ -1,0 +1,139 @@
+const express = require('express');
+const db = require('../db');
+const { authMiddleware } = require('../middleware/auth');
+const { upload } = require('../middleware/upload');
+const { getPublicUser, hydratePost, createNotification } = require('../utils/helpers');
+
+const router = express.Router();
+
+router.get('/search', authMiddleware, (req, res) => {
+  const q = (req.query.q || '').trim();
+  if (!q) {
+    return res.json({ users: [], posts: [] });
+  }
+  const like = `%${q}%`;
+  const users = db.prepare(`
+    SELECT id, name, username, avatar, bio, location
+    FROM users
+    WHERE name LIKE ? OR username LIKE ? OR bio LIKE ?
+    LIMIT 20
+  `).all(like, like, like);
+
+  const rawPosts = db.prepare(`
+    SELECT p.* FROM posts p
+    JOIN users u ON u.id = p.user_id
+    WHERE p.content LIKE ? OR u.name LIKE ? OR u.username LIKE ?
+    ORDER BY p.created_at DESC
+    LIMIT 20
+  `).all(like, like, like);
+
+  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
+  res.json({ users, posts });
+});
+
+router.get('/suggestions', authMiddleware, (req, res) => {
+  const users = db.prepare(`
+    SELECT id, name, username, avatar, bio, location
+    FROM users
+    WHERE id != ?
+    ORDER BY created_at DESC
+    LIMIT 15
+  `).all(req.userId);
+
+  const followingSet = new Set(
+    db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
+  );
+
+  const result = users.map((u) => ({
+    ...u,
+    isFollowing: followingSet.has(u.id)
+  }));
+
+  res.json({ users: result });
+});
+
+router.get('/:id', authMiddleware, (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ? OR username = ?').get(req.params.id, req.params.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+
+  const followersCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?').get(user.id).c;
+  const followingCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE follower_id = ?').get(user.id).c;
+  const isFollowing = !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, user.id);
+
+  const rawPosts = db.prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC').all(user.id);
+  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
+
+  res.json({
+    user: {
+      ...getPublicUser(user),
+      followersCount,
+      followingCount,
+      isFollowing
+    },
+    posts
+  });
+});
+
+router.put(
+  '/profile',
+  authMiddleware,
+  upload.fields([
+    { name: 'avatar', maxCount: 1 },
+    { name: 'cover', maxCount: 1 }
+  ]),
+  (req, res) => {
+    try {
+      const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+      if (!user) return res.status(404).json({ error: 'User not found' });
+
+      const name = req.body.name?.trim() || user.name;
+      const bio = req.body.bio !== undefined ? req.body.bio.trim() : user.bio;
+      const location = req.body.location !== undefined ? req.body.location.trim() : user.location;
+      const avatar = req.files?.avatar?.[0] ? `/uploads/${req.files.avatar[0].filename}` : user.avatar;
+      const cover = req.files?.cover?.[0] ? `/uploads/${req.files.cover[0].filename}` : user.cover;
+
+      db.prepare(`
+        UPDATE users SET name = ?, bio = ?, location = ?, avatar = ?, cover = ? WHERE id = ?
+      `).run(name, bio, location, avatar, cover, req.userId);
+
+      const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+      res.json({ user: getPublicUser(updated) });
+    } catch (err) {
+      console.error('Profile update error:', err);
+      res.status(500).json({ error: 'Failed to update profile' });
+    }
+  }
+);
+
+router.post('/:id/follow', authMiddleware, (req, res) => {
+  const targetId = req.params.id;
+  if (targetId === req.userId) {
+    return res.status(400).json({ error: 'Cannot follow yourself' });
+  }
+  const target = db.prepare('SELECT id, name FROM users WHERE id = ?').get(targetId);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+
+  const existing = db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, targetId);
+  let isFollowing = false;
+
+  if (existing) {
+    db.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').run(req.userId, targetId);
+    isFollowing = false;
+  } else {
+    db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(req.userId, targetId, Date.now());
+    isFollowing = true;
+    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+      userId: targetId,
+      actorId: req.userId,
+      type: 'follow',
+      entityId: req.userId,
+      message: `${actor.name} started following you`
+    });
+  }
+
+  const followersCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?').get(targetId).c;
+  res.json({ isFollowing, followersCount });
+});
+
+module.exports = router;

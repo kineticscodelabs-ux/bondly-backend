@@ -1,0 +1,241 @@
+const express = require('express');
+const { v4: uuidv4 } = require('uuid');
+const db = require('../db');
+const { authMiddleware } = require('../middleware/auth');
+const { upload } = require('../middleware/upload');
+const { hydratePost, createNotification } = require('../utils/helpers');
+
+const router = express.Router();
+
+router.get('/feed', authMiddleware, (req, res) => {
+  const category = req.query.category || 'all';
+  const sort = req.query.sort === 'popular' ? 'popular' : 'latest';
+  const validCategories = ['post', 'fragment', 'vibe'];
+
+  const whereClause = validCategories.includes(category) ? 'WHERE p.category = ?' : '';
+  const orderClause =
+    sort === 'popular'
+      ? `ORDER BY (
+          (SELECT COUNT(*) FROM post_reactions pr WHERE pr.post_id = p.id) +
+          (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) +
+          p.shares_count
+        ) DESC, p.created_at DESC`
+      : 'ORDER BY p.created_at DESC';
+
+  const sql = `SELECT p.* FROM posts p ${whereClause} ${orderClause} LIMIT 60`;
+  const rawPosts = validCategories.includes(category)
+    ? db.prepare(sql).all(category)
+    : db.prepare(sql).all();
+
+  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
+  res.json({ posts });
+});
+
+router.get('/explore', authMiddleware, (req, res) => {
+  const rawPosts = db.prepare(`
+    SELECT p.*, (
+      (SELECT COUNT(*) FROM post_reactions pr WHERE pr.post_id = p.id) +
+      (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) +
+      p.shares_count
+    ) as score
+    FROM posts p
+    ORDER BY score DESC, p.created_at DESC
+    LIMIT 60
+  `).all();
+  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
+  res.json({ posts });
+});
+
+router.post('/', authMiddleware, upload.single('media'), (req, res) => {
+  try {
+    const content = (req.body.content || '').trim();
+    let mediaUrl = '';
+    let mediaType = '';
+
+    if (req.file) {
+      mediaUrl = `/uploads/${req.file.filename}`;
+      mediaType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
+    }
+
+    if (!content && !mediaUrl) {
+      return res.status(400).json({ error: 'Post cannot be empty' });
+    }
+
+    let category = 'post';
+    if (mediaType === 'video') {
+      category = 'vibe';
+    } else if (mediaType === 'image') {
+      category = 'post';
+    } else {
+      category = req.body.category === 'post' ? 'post' : 'fragment';
+    }
+
+    const id = uuidv4();
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO posts (id, user_id, content, media_url, media_type, category, shared_post_id, shares_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+    `).run(id, req.userId, content, mediaUrl, mediaType, category, now, now);
+
+    const post = hydratePost(db.prepare('SELECT * FROM posts WHERE id = ?').get(id), req.userId);
+    req.app.get('io')?.emit('post:new', post);
+    res.status(201).json({ post });
+  } catch (err) {
+    console.error('Create post error:', err);
+    res.status(500).json({ error: 'Failed to create post' });
+  }
+});
+
+router.put('/:id', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
+
+  const content = (req.body.content || '').trim();
+  if (!content && !post.media_url && !post.shared_post_id) {
+    return res.status(400).json({ error: 'Post cannot be empty' });
+  }
+
+  db.prepare('UPDATE posts SET content = ?, updated_at = ? WHERE id = ?').run(content, Date.now(), post.id);
+  const updated = hydratePost(db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id), req.userId);
+  res.json({ post: updated });
+});
+
+router.delete('/:id', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
+
+  db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
+  res.json({ deletedId: post.id });
+});
+
+router.post('/:id/react', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+
+  const type = req.body.type || 'like';
+  const validTypes = ['like', 'love', 'haha', 'wow', 'sad', 'angry'];
+  if (!validTypes.includes(type)) {
+    return res.status(400).json({ error: 'Invalid reaction type' });
+  }
+
+  const existing = db.prepare('SELECT type FROM post_reactions WHERE post_id = ? AND user_id = ?').get(post.id, req.userId);
+
+  if (existing && existing.type === type) {
+    db.prepare('DELETE FROM post_reactions WHERE post_id = ? AND user_id = ?').run(post.id, req.userId);
+  } else if (existing) {
+    db.prepare('UPDATE post_reactions SET type = ?, created_at = ? WHERE post_id = ? AND user_id = ?').run(type, Date.now(), post.id, req.userId);
+  } else {
+    db.prepare('INSERT INTO post_reactions (post_id, user_id, type, created_at) VALUES (?, ?, ?, ?)').run(post.id, req.userId, type, Date.now());
+    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+      userId: post.user_id,
+      actorId: req.userId,
+      type: 'reaction',
+      entityId: post.id,
+      message: `${actor.name} reacted (${type}) to your post`
+    });
+  }
+
+  const updated = hydratePost(post, req.userId);
+  res.json({ post: updated });
+});
+
+router.post('/:id/comments', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+
+  const content = (req.body.content || '').trim();
+  const parentId = req.body.parentId || null;
+  if (!content) return res.status(400).json({ error: 'Comment cannot be empty' });
+
+  const id = uuidv4();
+  db.prepare('INSERT INTO comments (id, post_id, user_id, parent_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+    id, post.id, req.userId, parentId, content, Date.now()
+  );
+
+  const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+  if (parentId) {
+    const parentComment = db.prepare('SELECT user_id FROM comments WHERE id = ?').get(parentId);
+    if (parentComment) {
+      createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+        userId: parentComment.user_id,
+        actorId: req.userId,
+        type: 'reply',
+        entityId: post.id,
+        message: `${actor.name} replied to your comment: "${content.slice(0, 40)}"`
+      });
+    }
+  } else {
+    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+      userId: post.user_id,
+      actorId: req.userId,
+      type: 'comment',
+      entityId: post.id,
+      message: `${actor.name} commented on your post: "${content.slice(0, 40)}"`
+    });
+  }
+
+  const updated = hydratePost(post, req.userId);
+  res.status(201).json({ post: updated });
+});
+
+router.delete('/:postId/comments/:commentId', authMiddleware, (req, res) => {
+  const comment = db.prepare('SELECT * FROM comments WHERE id = ? AND post_id = ?').get(req.params.commentId, req.params.postId);
+  if (!comment) return res.status(404).json({ error: 'Comment not found' });
+
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.postId);
+  if (comment.user_id !== req.userId && post?.user_id !== req.userId) {
+    return res.status(403).json({ error: 'Not authorized' });
+  }
+
+  db.prepare('DELETE FROM comments WHERE id = ? OR parent_id = ?').run(comment.id, comment.id);
+  const updated = hydratePost(post, req.userId);
+  res.json({ post: updated });
+});
+
+router.post('/:postId/comments/:commentId/react', authMiddleware, (req, res) => {
+  const comment = db.prepare('SELECT * FROM comments WHERE id = ? AND post_id = ?').get(req.params.commentId, req.params.postId);
+  if (!comment) return res.status(404).json({ error: 'Comment not found' });
+
+  const existing = db.prepare('SELECT 1 FROM comment_reactions WHERE comment_id = ? AND user_id = ?').get(comment.id, req.userId);
+  if (existing) {
+    db.prepare('DELETE FROM comment_reactions WHERE comment_id = ? AND user_id = ?').run(comment.id, req.userId);
+  } else {
+    db.prepare('INSERT INTO comment_reactions (comment_id, user_id, type, created_at) VALUES (?, ?, ?, ?)').run(comment.id, req.userId, 'like', Date.now());
+  }
+
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.postId);
+  res.json({ post: hydratePost(post, req.userId) });
+});
+
+router.post('/:id/share', authMiddleware, (req, res) => {
+  const orig = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!orig) return res.status(404).json({ error: 'Post not found' });
+
+  const targetId = orig.shared_post_id || orig.id;
+  db.prepare('UPDATE posts SET shares_count = shares_count + 1 WHERE id = ?').run(orig.id);
+
+  const id = uuidv4();
+  const now = Date.now();
+  const caption = (req.body.caption || '').trim();
+  db.prepare(`
+    INSERT INTO posts (id, user_id, content, media_url, media_type, category, shared_post_id, shares_count, created_at, updated_at)
+    VALUES (?, ?, ?, '', '', 'post', ?, 0, ?, ?)
+  `).run(id, req.userId, caption, targetId, now, now);
+
+  const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+  createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+    userId: orig.user_id,
+    actorId: req.userId,
+    type: 'share',
+    entityId: id,
+    message: `${actor.name} shared your post`
+  });
+
+  const sharedPost = hydratePost(db.prepare('SELECT * FROM posts WHERE id = ?').get(id), req.userId);
+  res.status(201).json({ post: sharedPost });
+});
+
+module.exports = router;

@@ -1,0 +1,169 @@
+const db = require('../db');
+const { v4: uuidv4 } = require('uuid');
+
+function getPublicUser(user) {
+  if (!user) return null;
+  return {
+    id: user.id,
+    name: user.name,
+    username: user.username,
+    email: user.email,
+    phone: user.phone || '',
+    telegram_chat_id: user.telegram_chat_id || '',
+    two_fa_enabled: !!user.two_fa_enabled,
+    two_fa_channel: user.two_fa_channel || 'whatsapp',
+    avatar: user.avatar,
+    cover: user.cover,
+    bio: user.bio,
+    location: user.location,
+    created_at: user.created_at
+  };
+}
+
+function createNotification(io, onlineUsers, { userId, actorId, type, entityId = '', message }) {
+  if (!userId || userId === actorId) return null;
+  const id = uuidv4();
+  const createdAt = Date.now();
+  db.prepare(`
+    INSERT INTO notifications (id, user_id, actor_id, type, entity_id, message, is_read, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+  `).run(id, userId, actorId, type, entityId, message, createdAt);
+
+  const actor = db.prepare('SELECT id, name, username, avatar FROM users WHERE id = ?').get(actorId);
+  const notif = {
+    id,
+    user_id: userId,
+    actor_id: actorId,
+    type,
+    entity_id: entityId,
+    message,
+    is_read: 0,
+    created_at: createdAt,
+    actor
+  };
+
+  if (io && onlineUsers) {
+    const sockets = onlineUsers.get(userId);
+    if (sockets) {
+      for (const sid of sockets) {
+        io.to(sid).emit('notification:new', notif);
+      }
+    }
+  }
+  return notif;
+}
+
+function hydratePost(post, currentUserId) {
+  if (!post) return null;
+  const author = db.prepare('SELECT id, name, username, avatar FROM users WHERE id = ?').get(post.user_id);
+
+  // Reactions summary
+  const reactions = db.prepare(`
+    SELECT pr.type, pr.user_id, u.name, u.avatar
+    FROM post_reactions pr
+    JOIN users u ON u.id = pr.user_id
+    WHERE pr.post_id = ?
+  `).all(post.id);
+
+  const reactionCounts = {};
+  let userReaction = null;
+  for (const r of reactions) {
+    reactionCounts[r.type] = (reactionCounts[r.type] || 0) + 1;
+    if (r.user_id === currentUserId) {
+      userReaction = r.type;
+    }
+  }
+
+  // Comments with nested replies
+  const rawComments = db.prepare(`
+    SELECT c.*, u.name as author_name, u.username as author_username, u.avatar as author_avatar
+    FROM comments c
+    JOIN users u ON u.id = c.user_id
+    WHERE c.post_id = ?
+    ORDER BY c.created_at ASC
+  `).all(post.id);
+
+  const commentReactionRows = db.prepare(`
+    SELECT cr.comment_id, cr.user_id, cr.type
+    FROM comment_reactions cr
+    JOIN comments c ON c.id = cr.comment_id
+    WHERE c.post_id = ?
+  `).all(post.id);
+
+  const commentReactionsMap = {};
+  for (const cr of commentReactionRows) {
+    if (!commentReactionsMap[cr.comment_id]) {
+      commentReactionsMap[cr.comment_id] = { count: 0, userReaction: null };
+    }
+    commentReactionsMap[cr.comment_id].count += 1;
+    if (cr.user_id === currentUserId) {
+      commentReactionsMap[cr.comment_id].userReaction = cr.type;
+    }
+  }
+
+  const commentMap = {};
+  const topComments = [];
+  for (const c of rawComments) {
+    const formatted = {
+      id: c.id,
+      post_id: c.post_id,
+      user_id: c.user_id,
+      parent_id: c.parent_id,
+      content: c.content,
+      created_at: c.created_at,
+      author: {
+        id: c.user_id,
+        name: c.author_name,
+        username: c.author_username,
+        avatar: c.author_avatar
+      },
+      reactionsCount: commentReactionsMap[c.id]?.count || 0,
+      userReaction: commentReactionsMap[c.id]?.userReaction || null,
+      replies: []
+    };
+    commentMap[c.id] = formatted;
+  }
+
+  for (const c of rawComments) {
+    const node = commentMap[c.id];
+    if (c.parent_id && commentMap[c.parent_id]) {
+      commentMap[c.parent_id].replies.push(node);
+    } else {
+      topComments.push(node);
+    }
+  }
+
+  let sharedPost = null;
+  if (post.shared_post_id) {
+    const orig = db.prepare('SELECT * FROM posts WHERE id = ?').get(post.shared_post_id);
+    if (orig) {
+      const origAuthor = db.prepare('SELECT id, name, username, avatar FROM users WHERE id = ?').get(orig.user_id);
+      sharedPost = {
+        id: orig.id,
+        content: orig.content,
+        media_url: orig.media_url,
+        media_type: orig.media_type,
+        created_at: orig.created_at,
+        author: origAuthor
+      };
+    }
+  }
+
+  return {
+    ...post,
+    author,
+    reactions,
+    reactionCounts,
+    totalReactions: reactions.length,
+    userReaction,
+    comments: topComments,
+    totalComments: rawComments.length,
+    sharedPost
+  };
+}
+
+module.exports = {
+  getPublicUser,
+  createNotification,
+  hydratePost
+};

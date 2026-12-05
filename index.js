@@ -1,0 +1,156 @@
+const express = require('express');
+const http = require('node:http');
+const path = require('node:path');
+const fs = require('node:fs');
+
+// Load .env automatically using Node's built-in loader
+try {
+  process.loadEnvFile(path.join(__dirname, '.env'));
+} catch {
+  // .env is optional
+}
+const cors = require('cors');
+const jwt = require('jsonwebtoken');
+const { Server } = require('socket.io');
+
+const db = require('./db');
+const { JWT_SECRET } = require('./middleware/auth');
+const { uploadDir } = require('./middleware/upload');
+
+const authRoutes = require('./routes/auth');
+const { router: messagingAuthRoutes } = require('./routes/messagingAuth');
+const userRoutes = require('./routes/users');
+const postRoutes = require('./routes/posts');
+const storyRoutes = require('./routes/stories');
+const messageRoutes = require('./routes/messages');
+const notificationRoutes = require('./routes/notifications');
+const integrationRoutes = require('./routes/integrations');
+
+const app = express();
+const server = http.createServer(app);
+const allowedOrigin = process.env.FRONTEND_URL || '*';
+const io = new Server(server, {
+  cors: {
+    origin: allowedOrigin,
+    methods: ['GET', 'POST', 'PUT', 'DELETE']
+  }
+});
+
+// Map<userId, Set<socketId>>
+const onlineUsers = new Map();
+app.set('io', io);
+app.set('onlineUsers', onlineUsers);
+
+app.use(cors({ origin: allowedOrigin }));
+app.use(express.json({ limit: '10mb' }));
+app.use('/uploads', express.static(uploadDir));
+
+app.use('/api/auth', authRoutes);
+app.use('/api/auth/messaging', messagingAuthRoutes);
+app.use('/api/auth', messagingAuthRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/posts', postRoutes);
+app.use('/api/stories', storyRoutes);
+app.use('/api/messages', messageRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/integrations', integrationRoutes);
+
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', time: Date.now() });
+});
+
+// Serve built React frontend if available
+const clientDist = path.join(__dirname, '..', 'client', 'dist');
+if (fs.existsSync(clientDist)) {
+  app.use(express.static(clientDist));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) return next();
+    res.sendFile(path.join(clientDist, 'index.html'));
+  });
+}
+
+// Socket.IO auth middleware
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (!token) return next(new Error('Unauthorized'));
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    socket.userId = payload.userId;
+    next();
+  } catch {
+    next(new Error('Unauthorized'));
+  }
+});
+
+function emitToUser(userId, event, data) {
+  const sockets = onlineUsers.get(userId);
+  if (!sockets) return;
+  for (const sid of sockets) {
+    io.to(sid).emit(event, data);
+  }
+}
+
+io.on('connection', (socket) => {
+  const userId = socket.userId;
+  if (!onlineUsers.has(userId)) {
+    onlineUsers.set(userId, new Set());
+  }
+  onlineUsers.get(userId).add(socket.id);
+
+  io.emit('presence:update', Array.from(onlineUsers.keys()));
+
+  socket.on('typing:start', ({ to }) => {
+    emitToUser(to, 'typing:start', { from: userId });
+  });
+
+  socket.on('typing:stop', ({ to }) => {
+    emitToUser(to, 'typing:stop', { from: userId });
+  });
+
+  // WebRTC Voice & Video Call Signaling
+  socket.on('call:offer', ({ to, offer, callType, caller }) => {
+    emitToUser(to, 'call:incoming', {
+      from: userId,
+      offer,
+      callType, // 'video' | 'audio'
+      caller
+    });
+  });
+
+  socket.on('call:answer', ({ to, answer }) => {
+    emitToUser(to, 'call:answered', { from: userId, answer });
+  });
+
+  socket.on('call:ice-candidate', ({ to, candidate }) => {
+    emitToUser(to, 'call:ice-candidate', { from: userId, candidate });
+  });
+
+  socket.on('call:reject', ({ to }) => {
+    emitToUser(to, 'call:rejected', { from: userId });
+  });
+
+  socket.on('call:end', ({ to }) => {
+    emitToUser(to, 'call:ended', { from: userId });
+  });
+
+  socket.on('disconnect', () => {
+    const set = onlineUsers.get(userId);
+    if (set) {
+      set.delete(socket.id);
+      if (set.size === 0) {
+        onlineUsers.delete(userId);
+      }
+    }
+    io.emit('presence:update', Array.from(onlineUsers.keys()));
+  });
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+  console.log(`SocialSphere server running on http://localhost:${PORT}`);
+  const baileysAuthDir = path.join(__dirname, 'data', 'baileys_auth');
+  if (fs.existsSync(baileysAuthDir)) {
+    const { connectBaileys } = require('./utils/baileysClient');
+    connectBaileys().catch((err) => console.error('[Baileys] Auto-resume skipped:', err.message));
+  }
+});

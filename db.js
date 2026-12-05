@@ -1,0 +1,307 @@
+const { DatabaseSync } = require('node:sqlite');
+const path = require('node:path');
+const fs = require('node:fs');
+const bcrypt = require('bcryptjs');
+const { v4: uuidv4 } = require('uuid');
+
+const dataDir = path.join(__dirname, 'data');
+if (!fs.existsSync(dataDir)) {
+  fs.mkdirSync(dataDir, { recursive: true });
+}
+
+const dbPath = path.join(dataDir, 'socialsphere.db');
+const db = new DatabaseSync(dbPath);
+
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    username TEXT UNIQUE NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    avatar TEXT DEFAULT '',
+    cover TEXT DEFAULT '',
+    bio TEXT DEFAULT '',
+    location TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS follows (
+    follower_id TEXT NOT NULL,
+    following_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (follower_id, following_id),
+    FOREIGN KEY (follower_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (following_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS posts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    content TEXT DEFAULT '',
+    media_url TEXT DEFAULT '',
+    media_type TEXT DEFAULT '',
+    category TEXT DEFAULT 'post',
+    shared_post_id TEXT DEFAULT NULL,
+    shares_count INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS post_reactions (
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (post_id, user_id),
+    FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS comments (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    parent_id TEXT DEFAULT NULL,
+    content TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS comment_reactions (
+    comment_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (comment_id, user_id),
+    FOREIGN KEY (comment_id) REFERENCES comments(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS stories (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    media_url TEXT DEFAULT '',
+    media_type TEXT NOT NULL,
+    text_content TEXT DEFAULT '',
+    bg_color TEXT DEFAULT 'linear-gradient(135deg, #6366f1, #ec4899)',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS story_reactions (
+    id TEXT PRIMARY KEY,
+    story_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS story_replies (
+    id TEXT PRIMARY KEY,
+    story_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    sender_id TEXT NOT NULL,
+    receiver_id TEXT NOT NULL,
+    content TEXT DEFAULT '',
+    media_url TEXT DEFAULT '',
+    media_type TEXT DEFAULT '',
+    reply_to_id TEXT DEFAULT NULL,
+    reaction TEXT DEFAULT '',
+    is_read INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    entity_id TEXT DEFAULT '',
+    message TEXT NOT NULL,
+    is_read INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
+
+// Safe migrations for existing databases
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN category TEXT DEFAULT 'post';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN phone TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN telegram_chat_id TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN two_fa_enabled INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN two_fa_channel TEXT DEFAULT 'whatsapp';`);
+} catch {}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS otp_codes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT DEFAULT NULL,
+    channel TEXT NOT NULL,
+    target TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    code TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+`);
+
+// Normalize existing rows so videos -> 'vibe' and text-only non-shared -> 'fragment'
+db.exec(`
+  UPDATE posts SET category = 'vibe' WHERE media_type = 'video' AND (category IS NULL OR category = 'post');
+  UPDATE posts SET category = 'fragment' WHERE (media_url = '' OR media_url IS NULL) AND media_type = '' AND shared_post_id IS NULL AND (category IS NULL OR category = 'post');
+`);
+
+function seedDatabase() {
+  const countRow = db.prepare('SELECT COUNT(*) as count FROM users').get();
+  if (countRow.count > 0) return;
+
+  const now = Date.now();
+  const passHash = bcrypt.hashSync('password123', 10);
+
+  const users = [
+    {
+      id: uuidv4(),
+      name: 'Aarav Sharma',
+      username: 'aarav',
+      email: 'aarav@socialsphere.app',
+      bio: 'Full-stack developer & travel enthusiast. Building cool things on the web!',
+      location: 'Mumbai, India',
+      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Aarav',
+      cover: 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=1200&q=80'
+    },
+    {
+      id: uuidv4(),
+      name: 'Priya Patel',
+      username: 'priya',
+      email: 'priya@socialsphere.app',
+      bio: 'UI/UX Designer | Coffee lover | Capturing everyday moments ✨',
+      location: 'Bengaluru, India',
+      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Priya',
+      cover: 'https://images.unsplash.com/photo-1519681393784-d120267933ba?w=1200&q=80'
+    },
+    {
+      id: uuidv4(),
+      name: 'Rohan Verma',
+      username: 'rohan',
+      email: 'rohan@socialsphere.app',
+      bio: 'Photographer & music producer 🎧 Let’s connect!',
+      location: 'Delhi, India',
+      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Rohan',
+      cover: 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?w=1200&q=80'
+    }
+  ];
+
+  const insertUser = db.prepare(`
+    INSERT INTO users (id, name, username, email, password_hash, avatar, cover, bio, location, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  for (const u of users) {
+    insertUser.run(u.id, u.name, u.username, u.email, passHash, u.avatar, u.cover, u.bio, u.location, now - 86400000);
+  }
+
+  // Mutual follows among demo users
+  const insertFollow = db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)');
+  insertFollow.run(users[0].id, users[1].id, now);
+  insertFollow.run(users[1].id, users[0].id, now);
+  insertFollow.run(users[0].id, users[2].id, now);
+  insertFollow.run(users[2].id, users[1].id, now);
+
+  // Sample posts
+  const insertPost = db.prepare(`
+    INSERT INTO posts (id, user_id, content, media_url, media_type, shared_post_id, shares_count, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
+  `);
+
+  const p1 = uuidv4();
+  const p2 = uuidv4();
+  const p3 = uuidv4();
+
+  insertPost.run(
+    p1,
+    users[0].id,
+    'Just launched SocialSphere! 🚀 Real-time chat, voice & video calls, stories, reactions, and more. Try creating a post or starting a call!',
+    'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=1000&q=80',
+    'image',
+    2,
+    now - 7200000,
+    now - 7200000
+  );
+
+  insertPost.run(
+    p2,
+    users[1].id,
+    'Golden hour views from the hills today. Sometimes you just need to unplug and enjoy nature. 🌄✨',
+    'https://images.unsplash.com/photo-1469474968028-56623f02e42e?w=1000&q=80',
+    'image',
+    1,
+    now - 3600000,
+    now - 3600000
+  );
+
+  insertPost.run(
+    p3,
+    users[2].id,
+    'Late night studio session cooking up some new lo-fi beats 🎧🔥 Who else is awake right now?',
+    '',
+    '',
+    0,
+    now - 1800000,
+    now - 1800000
+  );
+
+  // Sample reactions
+  const insertReaction = db.prepare('INSERT INTO post_reactions (post_id, user_id, type, created_at) VALUES (?, ?, ?, ?)');
+  insertReaction.run(p1, users[1].id, 'love', now - 7000000);
+  insertReaction.run(p1, users[2].id, 'like', now - 6900000);
+  insertReaction.run(p2, users[0].id, 'wow', now - 3500000);
+
+  // Sample comments and reply
+  const c1 = uuidv4();
+  const insertComment = db.prepare('INSERT INTO comments (id, post_id, user_id, parent_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+  insertComment.run(c1, p1, users[1].id, null, 'This looks super clean! Loving the real-time features 🔥', now - 6800000);
+  insertComment.run(uuidv4(), p1, users[0].id, c1, 'Thanks Priya! Wait until you try the video calls 😄', now - 6700000);
+
+  // Sample stories (valid for 24h)
+  const insertStory = db.prepare(`
+    INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const expires = now + 86400000;
+  insertStory.run(uuidv4(), users[0].id, '', 'text', 'Welcome to SocialSphere! 👋 Tap to react or reply!', 'linear-gradient(135deg, #4f46e5, #06b6d4)', now - 1200000, expires);
+  insertStory.run(uuidv4(), users[1].id, 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=800&q=80', 'image', 'Beach vibes 🌊', '', now - 900000, expires);
+}
+
+seedDatabase();
+
+module.exports = db;
