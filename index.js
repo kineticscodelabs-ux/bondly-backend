@@ -17,6 +17,7 @@ const db = require('./db');
 const { JWT_SECRET } = require('./middleware/auth');
 const { uploadDir } = require('./middleware/upload');
 const { securityHeaders, createRateLimiter } = require('./middleware/security');
+const { initCloudSql, schedulePgSync } = require('./utils/pgSync');
 
 const authRoutes = require('./routes/auth');
 const { router: messagingAuthRoutes } = require('./routes/messagingAuth');
@@ -79,6 +80,14 @@ const authLimiter = createRateLimiter({
 });
 
 app.use('/api', apiLimiter);
+app.use('/api', (req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) schedulePgSync();
+    });
+  }
+  next();
+});
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/signup', authLimiter);
 app.use('/api/auth/messaging/otp', authLimiter);
@@ -286,13 +295,14 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log(`Bondly backend running on http://localhost:${PORT}`);
-  const { initCloudSql } = require('./utils/pgSync');
-  initCloudSql().catch((err) => console.error('[Neon/PG] Startup sync skipped:', err.message));
-  const baileysAuthDir = path.join(__dirname, 'data', 'baileys_auth');
-  if (fs.existsSync(baileysAuthDir)) {
-    const { connectBaileys } = require('./utils/baileysClient');
-    connectBaileys().catch((err) => console.error('[Baileys] Auto-resume skipped:', err.message));
-  }
-});
+(async () => {
+  await initCloudSql().catch((err) => console.error('[Neon/PG] Startup sync skipped:', err.message));
+  server.listen(PORT, () => {
+    console.log(`Bondly backend running on http://localhost:${PORT}`);
+    const baileysAuthDir = path.join(__dirname, 'data', 'baileys_auth');
+    if (fs.existsSync(baileysAuthDir)) {
+      const { connectBaileys } = require('./utils/baileysClient');
+      connectBaileys().catch((err) => console.error('[Baileys] Auto-resume skipped:', err.message));
+    }
+  });
+})();
