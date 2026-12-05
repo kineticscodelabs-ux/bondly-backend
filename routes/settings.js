@@ -68,7 +68,7 @@ router.put('/', authMiddleware, (req, res) => {
     notif_follows: req.body.notif_follows !== undefined ? (req.body.notif_follows ? 1 : 0) : (current.notif_follows ? 1 : 0),
     notif_messages: req.body.notif_messages !== undefined ? (req.body.notif_messages ? 1 : 0) : (current.notif_messages ? 1 : 0),
     language: req.body.language || current.language,
-    theme: req.body.theme === 'dark' ? 'dark' : (req.body.theme === 'light' ? 'light' : current.theme)
+    theme: ['light', 'dark', 'system'].includes(req.body.theme) ? req.body.theme : current.theme
   };
 
   db.prepare(`
