@@ -28,10 +28,23 @@ const integrationRoutes = require('./routes/integrations');
 
 const app = express();
 const server = http.createServer(app);
-const allowedOrigin = process.env.FRONTEND_URL || '*';
+const allowedOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const corsOrigin = allowedOrigins.length > 0
+  ? (origin, cb) => {
+      if (!origin || allowedOrigins.includes(origin.replace(/\/+$/, ''))) {
+        return cb(null, true);
+      }
+      return cb(new Error('Not allowed by CORS'));
+    }
+  : '*';
+
 const io = new Server(server, {
   cors: {
-    origin: allowedOrigin,
+    origin: corsOrigin,
     methods: ['GET', 'POST', 'PUT', 'DELETE']
   }
 });
@@ -41,7 +54,7 @@ const onlineUsers = new Map();
 app.set('io', io);
 app.set('onlineUsers', onlineUsers);
 
-app.use(cors({ origin: allowedOrigin }));
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json({ limit: '10mb' }));
 app.use('/uploads', express.static(uploadDir));
 
@@ -54,6 +67,15 @@ app.use('/api/stories', storyRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/integrations', integrationRoutes);
+
+app.get('/', (req, res) => {
+  res.json({
+    service: 'Bondly Backend API',
+    status: 'ok',
+    health: '/api/health',
+    time: Date.now()
+  });
+});
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: Date.now() });
