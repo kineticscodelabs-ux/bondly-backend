@@ -92,6 +92,8 @@ router.put(
         const name = req.body.name?.trim() || user.name;
         const bio = req.body.bio !== undefined ? req.body.bio.trim() : user.bio;
         const location = req.body.location !== undefined ? req.body.location.trim() : user.location;
+        const website = req.body.website !== undefined ? req.body.website.trim() : (user.website || '');
+        const gender = req.body.gender !== undefined ? req.body.gender.trim() : (user.gender || 'Prefer not to say');
         const avatar = req.files?.avatar?.[0]
           ? (await uploadMediaFile(req.files.avatar[0])).url
           : user.avatar;
@@ -100,8 +102,8 @@ router.put(
           : user.cover;
 
         db.prepare(`
-          UPDATE users SET name = ?, bio = ?, location = ?, avatar = ?, cover = ? WHERE id = ?
-        `).run(name, bio, location, avatar, cover, req.userId);
+          UPDATE users SET name = ?, bio = ?, location = ?, website = ?, gender = ?, avatar = ?, cover = ? WHERE id = ?
+        `).run(name, bio, location, website, gender, avatar, cover, req.userId);
 
         const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
         syncUserToPg(updated);

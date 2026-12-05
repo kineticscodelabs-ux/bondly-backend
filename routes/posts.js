@@ -29,7 +29,12 @@ router.get('/feed', authMiddleware, (req, res) => {
     ? db.prepare(sql).all(category)
     : db.prepare(sql).all();
 
-  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
+  const blockedSet = new Set(
+    db.prepare(`SELECT target_id FROM user_relations WHERE user_id = ? AND type = 'blocked'`).all(req.userId).map((r) => r.target_id)
+  );
+  const posts = rawPosts
+    .filter((p) => !blockedSet.has(p.user_id))
+    .map((p) => hydratePost(p, req.userId));
   res.json({ posts });
 });
 
@@ -44,7 +49,12 @@ router.get('/explore', authMiddleware, (req, res) => {
     ORDER BY score DESC, p.created_at DESC
     LIMIT 60
   `).all();
-  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
+  const blockedSet = new Set(
+    db.prepare(`SELECT target_id FROM user_relations WHERE user_id = ? AND type = 'blocked'`).all(req.userId).map((r) => r.target_id)
+  );
+  const posts = rawPosts
+    .filter((p) => !blockedSet.has(p.user_id))
+    .map((p) => hydratePost(p, req.userId));
   res.json({ posts });
 });
 
@@ -158,6 +168,26 @@ router.post('/:id/comments', authMiddleware, (req, res) => {
   const parentId = req.body.parentId || null;
   if (!content) return res.status(400).json({ error: 'Comment cannot be empty' });
 
+  const authorSettings = db.prepare('SELECT comment_audience, hidden_words FROM user_settings WHERE user_id = ?').get(post.user_id);
+  if (authorSettings && post.user_id !== req.userId) {
+    if (authorSettings.comment_audience === 'none') {
+      return res.status(403).json({ error: 'Comments are turned off by the author' });
+    }
+    if (authorSettings.comment_audience === 'followers') {
+      const isFollower = db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, post.user_id);
+      if (!isFollower) {
+        return res.status(403).json({ error: 'Only followers can comment on this post' });
+      }
+    }
+  }
+  if (authorSettings?.hidden_words) {
+    const words = authorSettings.hidden_words.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
+    const lower = content.toLowerCase();
+    if (words.some((w) => lower.includes(w))) {
+      return res.status(400).json({ error: 'Comment contains a word filtered by the author' });
+    }
+  }
+
   const id = uuidv4();
   db.prepare('INSERT INTO comments (id, post_id, user_id, parent_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
     id, post.id, req.userId, parentId, content, Date.now()
@@ -221,6 +251,11 @@ router.post('/:postId/comments/:commentId/react', authMiddleware, (req, res) => 
 router.post('/:id/share', authMiddleware, (req, res) => {
   const orig = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
   if (!orig) return res.status(404).json({ error: 'Post not found' });
+
+  const authorSettings = db.prepare('SELECT allow_sharing FROM user_settings WHERE user_id = ?').get(orig.user_id);
+  if (authorSettings && !authorSettings.allow_sharing && orig.user_id !== req.userId) {
+    return res.status(403).json({ error: 'Sharing is disabled by the author' });
+  }
 
   const targetId = orig.shared_post_id || orig.id;
   db.prepare('UPDATE posts SET shares_count = shares_count + 1 WHERE id = ?').run(orig.id);

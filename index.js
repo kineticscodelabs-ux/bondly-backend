@@ -25,6 +25,7 @@ const storyRoutes = require('./routes/stories');
 const messageRoutes = require('./routes/messages');
 const notificationRoutes = require('./routes/notifications');
 const integrationRoutes = require('./routes/integrations');
+const { router: settingsRoutes } = require('./routes/settings');
 
 const app = express();
 const server = http.createServer(app);
@@ -67,6 +68,7 @@ app.use('/api/stories', storyRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/integrations', integrationRoutes);
+app.use('/api/settings', settingsRoutes);
 
 app.get('/', (req, res) => {
   res.json({

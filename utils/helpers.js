@@ -12,6 +12,8 @@ function getPublicUser(user) {
     telegram_chat_id: user.telegram_chat_id || '',
     two_fa_enabled: !!user.two_fa_enabled,
     two_fa_channel: user.two_fa_channel || 'whatsapp',
+    website: user.website || '',
+    gender: user.gender || 'Prefer not to say',
     avatar: user.avatar,
     cover: user.cover,
     bio: user.bio,
@@ -22,6 +24,15 @@ function getPublicUser(user) {
 
 function createNotification(io, onlineUsers, { userId, actorId, type, entityId = '', message }) {
   if (!userId || userId === actorId) return null;
+
+  const prefs = db.prepare('SELECT notif_likes, notif_comments, notif_follows, notif_messages FROM user_settings WHERE user_id = ?').get(userId);
+  if (prefs) {
+    if ((type === 'reaction' || type === 'story_reaction') && !prefs.notif_likes) return null;
+    if ((type === 'comment' || type === 'reply' || type === 'story_reply') && !prefs.notif_comments) return null;
+    if (type === 'follow' && !prefs.notif_follows) return null;
+    if (type === 'message' && !prefs.notif_messages) return null;
+  }
+
   const id = uuidv4();
   const createdAt = Date.now();
   db.prepare(`

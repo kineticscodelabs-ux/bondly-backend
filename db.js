@@ -161,6 +161,44 @@ try {
   db.exec(`ALTER TABLE users ADD COLUMN two_fa_channel TEXT DEFAULT 'whatsapp';`);
 } catch {}
 
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN website TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN gender TEXT DEFAULT 'Prefer not to say';`);
+} catch {}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS user_settings (
+    user_id TEXT PRIMARY KEY,
+    is_private INTEGER DEFAULT 0,
+    show_activity_status INTEGER DEFAULT 1,
+    allow_story_replies INTEGER DEFAULT 1,
+    allow_sharing INTEGER DEFAULT 1,
+    allow_tags INTEGER DEFAULT 1,
+    comment_audience TEXT DEFAULT 'everyone',
+    hidden_words TEXT DEFAULT '',
+    notif_likes INTEGER DEFAULT 1,
+    notif_comments INTEGER DEFAULT 1,
+    notif_follows INTEGER DEFAULT 1,
+    notif_messages INTEGER DEFAULT 1,
+    language TEXT DEFAULT 'English',
+    theme TEXT DEFAULT 'light',
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS user_relations (
+    user_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    type TEXT NOT NULL, -- 'close_friend' | 'blocked' | 'restricted'
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, target_id, type),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (target_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS otp_codes (
     id TEXT PRIMARY KEY,
