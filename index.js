@@ -169,7 +169,9 @@ io.on('connection', (socket) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
-  console.log(`SocialSphere server running on http://localhost:${PORT}`);
+  console.log(`Bondly backend running on http://localhost:${PORT}`);
+  const { initCloudSql } = require('./utils/pgSync');
+  initCloudSql().catch((err) => console.error('[Neon/PG] Startup sync skipped:', err.message));
   const baileysAuthDir = path.join(__dirname, 'data', 'baileys_auth');
   if (fs.existsSync(baileysAuthDir)) {
     const { connectBaileys } = require('./utils/baileysClient');

@@ -3,6 +3,8 @@ const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
 const { getPublicUser, hydratePost, createNotification } = require('../utils/helpers');
+const { uploadMediaFile } = require('../utils/cloudMedia');
+const { syncUserToPg } = require('../utils/pgSync');
 
 const router = express.Router();
 
@@ -82,26 +84,33 @@ router.put(
     { name: 'cover', maxCount: 1 }
   ]),
   (req, res) => {
-    try {
-      const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
-      if (!user) return res.status(404).json({ error: 'User not found' });
+    (async () => {
+      try {
+        const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+        if (!user) return res.status(404).json({ error: 'User not found' });
 
-      const name = req.body.name?.trim() || user.name;
-      const bio = req.body.bio !== undefined ? req.body.bio.trim() : user.bio;
-      const location = req.body.location !== undefined ? req.body.location.trim() : user.location;
-      const avatar = req.files?.avatar?.[0] ? `/uploads/${req.files.avatar[0].filename}` : user.avatar;
-      const cover = req.files?.cover?.[0] ? `/uploads/${req.files.cover[0].filename}` : user.cover;
+        const name = req.body.name?.trim() || user.name;
+        const bio = req.body.bio !== undefined ? req.body.bio.trim() : user.bio;
+        const location = req.body.location !== undefined ? req.body.location.trim() : user.location;
+        const avatar = req.files?.avatar?.[0]
+          ? (await uploadMediaFile(req.files.avatar[0])).url
+          : user.avatar;
+        const cover = req.files?.cover?.[0]
+          ? (await uploadMediaFile(req.files.cover[0])).url
+          : user.cover;
 
-      db.prepare(`
-        UPDATE users SET name = ?, bio = ?, location = ?, avatar = ?, cover = ? WHERE id = ?
-      `).run(name, bio, location, avatar, cover, req.userId);
+        db.prepare(`
+          UPDATE users SET name = ?, bio = ?, location = ?, avatar = ?, cover = ? WHERE id = ?
+        `).run(name, bio, location, avatar, cover, req.userId);
 
-      const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
-      res.json({ user: getPublicUser(updated) });
-    } catch (err) {
-      console.error('Profile update error:', err);
-      res.status(500).json({ error: 'Failed to update profile' });
-    }
+        const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+        syncUserToPg(updated);
+        res.json({ user: getPublicUser(updated) });
+      } catch (err) {
+        console.error('Profile update error:', err);
+        res.status(500).json({ error: 'Failed to update profile' });
+      }
+    })();
   }
 );
 

@@ -4,6 +4,8 @@ const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
 const { hydratePost, createNotification } = require('../utils/helpers');
+const { uploadMediaFile } = require('../utils/cloudMedia');
+const { syncPostToPg, deletePostFromPg } = require('../utils/pgSync');
 
 const router = express.Router();
 
@@ -46,15 +48,16 @@ router.get('/explore', authMiddleware, (req, res) => {
   res.json({ posts });
 });
 
-router.post('/', authMiddleware, upload.single('media'), (req, res) => {
+router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
   try {
     const content = (req.body.content || '').trim();
     let mediaUrl = '';
     let mediaType = '';
 
     if (req.file) {
-      mediaUrl = `/uploads/${req.file.filename}`;
-      mediaType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
+      const uploaded = await uploadMediaFile(req.file);
+      mediaUrl = uploaded.url;
+      mediaType = uploaded.mediaType;
     }
 
     if (!content && !mediaUrl) {
@@ -77,7 +80,9 @@ router.post('/', authMiddleware, upload.single('media'), (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
     `).run(id, req.userId, content, mediaUrl, mediaType, category, now, now);
 
-    const post = hydratePost(db.prepare('SELECT * FROM posts WHERE id = ?').get(id), req.userId);
+    const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+    syncPostToPg(rawPost);
+    const post = hydratePost(rawPost, req.userId);
     req.app.get('io')?.emit('post:new', post);
     res.status(201).json({ post });
   } catch (err) {
@@ -97,7 +102,9 @@ router.put('/:id', authMiddleware, (req, res) => {
   }
 
   db.prepare('UPDATE posts SET content = ?, updated_at = ? WHERE id = ?').run(content, Date.now(), post.id);
-  const updated = hydratePost(db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id), req.userId);
+  const rawUpdated = db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id);
+  syncPostToPg(rawUpdated);
+  const updated = hydratePost(rawUpdated, req.userId);
   res.json({ post: updated });
 });
 
@@ -107,6 +114,7 @@ router.delete('/:id', authMiddleware, (req, res) => {
   if (post.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
 
   db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
+  deletePostFromPg(post.id);
   res.json({ deletedId: post.id });
 });
 
@@ -234,7 +242,9 @@ router.post('/:id/share', authMiddleware, (req, res) => {
     message: `${actor.name} shared your post`
   });
 
-  const sharedPost = hydratePost(db.prepare('SELECT * FROM posts WHERE id = ?').get(id), req.userId);
+  const rawShared = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+  syncPostToPg(rawShared);
+  const sharedPost = hydratePost(rawShared, req.userId);
   res.status(201).json({ post: sharedPost });
 });
 

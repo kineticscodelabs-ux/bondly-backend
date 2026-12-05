@@ -4,6 +4,7 @@ const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
 const { createNotification } = require('../utils/helpers');
+const { uploadMediaFile } = require('../utils/cloudMedia');
 
 const router = express.Router();
 
@@ -64,21 +65,23 @@ router.get('/:userId', authMiddleware, (req, res) => {
   res.json({ messages });
 });
 
-router.post('/:userId', authMiddleware, upload.single('media'), (req, res) => {
-  const peerId = req.params.userId;
-  const content = (req.body.content || '').trim();
-  const replyToId = req.body.replyToId || null;
+router.post('/:userId', authMiddleware, upload.single('media'), async (req, res) => {
+  try {
+    const peerId = req.params.userId;
+    const content = (req.body.content || '').trim();
+    const replyToId = req.body.replyToId || null;
 
-  let mediaUrl = '';
-  let mediaType = '';
-  if (req.file) {
-    mediaUrl = `/uploads/${req.file.filename}`;
-    mediaType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
-  }
+    let mediaUrl = '';
+    let mediaType = '';
+    if (req.file) {
+      const uploaded = await uploadMediaFile(req.file);
+      mediaUrl = uploaded.url;
+      mediaType = uploaded.mediaType;
+    }
 
-  if (!content && !mediaUrl) {
-    return res.status(400).json({ error: 'Message cannot be empty' });
-  }
+    if (!content && !mediaUrl) {
+      return res.status(400).json({ error: 'Message cannot be empty' });
+    }
 
   const id = uuidv4();
   const now = Date.now();
@@ -116,6 +119,10 @@ router.post('/:userId', authMiddleware, upload.single('media'), (req, res) => {
   });
 
   res.status(201).json({ message });
+  } catch (err) {
+    console.error('Send message error:', err);
+    res.status(500).json({ error: 'Failed to send message' });
+  }
 });
 
 router.post('/:messageId/react', authMiddleware, (req, res) => {

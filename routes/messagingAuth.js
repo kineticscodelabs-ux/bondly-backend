@@ -8,6 +8,7 @@ const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
 const { getPublicUser } = require('../utils/helpers');
 const { dispatchOtp, sendTelegramMessage } = require('../utils/messagingOtp');
 const { connectBaileys, logoutBaileys, getBaileysStatus } = require('../utils/baileysClient');
+const { syncUserToPg } = require('../utils/pgSync');
 
 const router = express.Router();
 
@@ -173,6 +174,7 @@ async function handleOtpSignup(req, res, forcedChannel = null) {
     `).run(id, name.trim(), cleanUsername, email, passwordHash, phone, telegramChatId, channel, avatar, cover, now);
 
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    syncUserToPg(user);
     const token = jwt.sign({ userId: id }, JWT_SECRET, { expiresIn: '7d' });
     res.status(201).json({ token, user: getPublicUser(user) });
   } catch (err) {
@@ -239,6 +241,7 @@ router.post('/2fa/toggle', authMiddleware, (req, res) => {
   `).run(nextPhone, nextTg, enabled ? 1 : 0, channel, req.userId);
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+  syncUserToPg(updated);
   res.json({ user: getPublicUser(updated) });
 });
 
@@ -317,6 +320,8 @@ router.post('/recovery/reset', (req, res) => {
 
   const hash = bcrypt.hashSync(newPassword, 10);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, user.id);
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+  syncUserToPg(updated);
 
   res.json({ ok: true, message: 'Password reset successful. You can now log in.' });
 });

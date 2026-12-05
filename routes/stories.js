@@ -4,6 +4,7 @@ const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
 const { createNotification } = require('../utils/helpers');
+const { uploadMediaFile } = require('../utils/cloudMedia');
 
 const router = express.Router();
 
@@ -62,7 +63,7 @@ router.get('/', authMiddleware, (req, res) => {
   res.json({ storyGroups: Object.values(grouped) });
 });
 
-router.post('/', authMiddleware, upload.single('media'), (req, res) => {
+router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
   try {
     const textContent = (req.body.textContent || '').trim();
     const bgColor = req.body.bgColor || 'linear-gradient(135deg, #6366f1, #ec4899)';
@@ -70,8 +71,9 @@ router.post('/', authMiddleware, upload.single('media'), (req, res) => {
     let mediaType = 'text';
 
     if (req.file) {
-      mediaUrl = `/uploads/${req.file.filename}`;
-      mediaType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
+      const uploaded = await uploadMediaFile(req.file);
+      mediaUrl = uploaded.url;
+      mediaType = uploaded.mediaType;
     }
 
     if (mediaType === 'text' && !textContent) {

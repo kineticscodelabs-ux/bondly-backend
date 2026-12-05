@@ -6,6 +6,7 @@ const db = require('../db');
 const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
 const { getPublicUser } = require('../utils/helpers');
 const { createAndSendOtp } = require('./messagingAuth');
+const { syncUserToPg } = require('../utils/pgSync');
 
 const router = express.Router();
 
@@ -42,6 +43,7 @@ router.post('/signup', (req, res) => {
     `).run(id, name.trim(), cleanUsername, cleanEmail, passwordHash, avatar, cover, 'Hey there! I am using SocialSphere.', '', now);
 
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    syncUserToPg(user);
     const token = jwt.sign({ userId: id }, JWT_SECRET, { expiresIn: '7d' });
 
     res.status(201).json({ token, user: getPublicUser(user) });
