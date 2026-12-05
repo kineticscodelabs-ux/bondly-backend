@@ -109,6 +109,92 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: Date.now() });
 });
 
+app.get('/admin/whatsapp', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bondly Admin — WhatsApp Gateway</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b0f17; color: #f1f5f9; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; }
+    .card { background: #131a26; border: 1px solid #263143; border-radius: 16px; padding: 24px; max-width: 400px; width: 100%; text-align: center; }
+    input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid #263143; background: #0b0f17; color: #fff; margin: 12px 0; }
+    .row { display: flex; gap: 8px; }
+    button { flex: 1; padding: 10px 14px; border-radius: 10px; border: none; font-weight: 600; cursor: pointer; background: #3b82f6; color: #fff; }
+    button.sec { background: #1e293b; }
+    img { width: 240px; height: 240px; background: #fff; padding: 10px; border-radius: 12px; margin-top: 16px; }
+    .status { margin-top: 12px; font-size: 0.9rem; color: #94a3b8; }
+    .ok { color: #22c55e; font-weight: 700; }
+    .err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Bondly WhatsApp Gateway</h2>
+    <p style="color:#94a3b8;font-size:0.86rem;">Owner-only QR linking (auto-refreshes every 2s)</p>
+    <input id="key" type="password" placeholder="Enter ADMIN_SECRET" />
+    <div class="row">
+      <button onclick="startConnect()">Connect / Show QR</button>
+      <button class="sec" onclick="resetSession()">Reset</button>
+    </div>
+    <div id="status" class="status">Enter ADMIN_SECRET and click Connect</div>
+    <div id="qrBox"></div>
+  </div>
+  <script>
+    let pollTimer = null;
+    function getKey() { return document.getElementById('key').value.trim(); }
+    async function pollStatus() {
+      const k = getKey();
+      if (!k) return;
+      const r = await fetch('/api/auth/whatsapp/baileys/status', { headers: { 'x-admin-key': k } });
+      const d = await r.json();
+      const st = document.getElementById('status');
+      const qb = document.getElementById('qrBox');
+      if (!r.ok) {
+        st.innerHTML = '<span class="err">' + (d.error || 'Unauthorized') + '</span>';
+        clearInterval(pollTimer);
+        return;
+      }
+      if (d.connected) {
+        st.innerHTML = '<span class="ok">WhatsApp Connected!</span>';
+        qb.innerHTML = '';
+        clearInterval(pollTimer);
+      } else if (d.qrDataUrl) {
+        st.textContent = 'Scan QR in WhatsApp -> Linked Devices (auto-updating)';
+        qb.innerHTML = '<img src="' + d.qrDataUrl + '" alt="QR" />';
+      } else {
+        st.textContent = 'Status: ' + d.status + '...';
+      }
+    }
+    async function startConnect() {
+      const k = getKey();
+      if (!k) return alert('Enter ADMIN_SECRET first');
+      document.getElementById('status').textContent = 'Starting Baileys...';
+      const r = await fetch('/api/auth/whatsapp/baileys/connect', { method: 'POST', headers: { 'x-admin-key': k } });
+      const d = await r.json();
+      if (!r.ok) {
+        document.getElementById('status').innerHTML = '<span class="err">' + (d.error || 'Error') + '</span>';
+        return;
+      }
+      clearInterval(pollTimer);
+      pollStatus();
+      pollTimer = setInterval(pollStatus, 2000);
+    }
+    async function resetSession() {
+      const k = getKey();
+      if (!k) return alert('Enter ADMIN_SECRET first');
+      clearInterval(pollTimer);
+      await fetch('/api/auth/whatsapp/baileys/logout', { method: 'POST', headers: { 'x-admin-key': k } });
+      document.getElementById('qrBox').innerHTML = '';
+      document.getElementById('status').textContent = 'Session cleared. Click Connect / Show QR.';
+    }
+  </script>
+</body>
+</html>`);
+});
+
 // Serve built React frontend if available
 const clientDist = path.join(__dirname, '..', 'client', 'dist');
 if (fs.existsSync(clientDist)) {
