@@ -80,7 +80,6 @@ router.post('/login', async (req, res) => {
           userId: user.id,
           channel,
           deliveryMode: otpRes.mode,
-          devOtp: otpRes.mode === 'simulated' ? otpRes.code : undefined,
           message: `2FA code sent via ${channel}`
         });
       }

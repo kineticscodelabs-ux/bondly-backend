@@ -16,6 +16,7 @@ const { Server } = require('socket.io');
 const db = require('./db');
 const { JWT_SECRET } = require('./middleware/auth');
 const { uploadDir } = require('./middleware/upload');
+const { securityHeaders, createRateLimiter } = require('./middleware/security');
 
 const authRoutes = require('./routes/auth');
 const { router: messagingAuthRoutes } = require('./routes/messagingAuth');
@@ -28,6 +29,8 @@ const integrationRoutes = require('./routes/integrations');
 const { router: settingsRoutes } = require('./routes/settings');
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const allowedOrigins = (process.env.FRONTEND_URL || '')
   .split(',')
@@ -55,9 +58,32 @@ const onlineUsers = new Map();
 app.set('io', io);
 app.set('onlineUsers', onlineUsers);
 
+app.use(securityHeaders);
 app.use(cors({ origin: corsOrigin }));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '2mb' }));
 app.use('/uploads', express.static(uploadDir));
+
+const apiLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  message: 'Too many requests. Please wait a minute.'
+});
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  message: 'Too many authentication attempts. Please try again later.'
+});
+
+app.use('/api', apiLimiter);
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/signup', authLimiter);
+app.use('/api/auth/messaging/otp', authLimiter);
+app.use('/api/auth/messaging/login', authLimiter);
+app.use('/api/auth/messaging/signup', authLimiter);
+app.use('/api/auth/messaging/2fa/verify', authLimiter);
+app.use('/api/auth/messaging/recovery', authLimiter);
+app.use('/api/auth/whatsapp/otp', authLimiter);
+app.use('/api/auth/telegram/otp', authLimiter);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/auth/messaging', messagingAuthRoutes);

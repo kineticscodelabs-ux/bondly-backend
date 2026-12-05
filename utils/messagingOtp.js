@@ -3,8 +3,9 @@ const { isBaileysConnected, sendWhatsAppViaBaileys } = require('./baileysClient'
 async function sendTelegramMessage(chatId, text) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
-    console.log(`[SIMULATED TELEGRAM -> ${chatId}]: ${text}`);
-    return { delivered: true, mode: 'simulated' };
+    const err = new Error('Telegram bot is not configured on server.');
+    err.statusCode = 503;
+    throw err;
   }
 
   const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -16,7 +17,7 @@ async function sendTelegramMessage(chatId, text) {
   if (!data.ok) {
     throw new Error(data.description || 'Telegram API error');
   }
-  return { delivered: true, mode: 'live' };
+  return { delivered: true, mode: 'telegram' };
 }
 
 async function sendWhatsAppMessage(phone, text) {
@@ -27,8 +28,11 @@ async function sendWhatsAppMessage(phone, text) {
   const token = process.env.WHATSAPP_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   if (!token || !phoneNumberId) {
-    console.log(`[SIMULATED WHATSAPP -> ${phone}]: ${text}`);
-    return { delivered: true, mode: 'simulated' };
+    const err = new Error(
+      'WhatsApp is not connected. Connect WhatsApp via Settings -> Account & 2FA Security (QR) or configure WHATSAPP_TOKEN.'
+    );
+    err.statusCode = 503;
+    throw err;
   }
 
   const cleanPhone = phone.replace(/[^0-9]/g, '');
@@ -49,7 +53,7 @@ async function sendWhatsAppMessage(phone, text) {
   if (!res.ok) {
     throw new Error(data.error?.message || 'WhatsApp API error');
   }
-  return { delivered: true, mode: 'live' };
+  return { delivered: true, mode: 'whatsapp_cloud' };
 }
 
 async function dispatchOtp(channel, target, code, purpose) {

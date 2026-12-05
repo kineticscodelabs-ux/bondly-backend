@@ -26,6 +26,20 @@ function checkOtpRateLimit(target) {
   return true;
 }
 
+// Brute-force protection: max 5 failed OTP verification attempts before invalidating OTPs
+const otpFailMap = new Map();
+function recordOtpFailure(key) {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const fails = (otpFailMap.get(key) || []).filter((t) => now - t < windowMs);
+  fails.push(now);
+  otpFailMap.set(key, fails);
+  return fails.length;
+}
+function clearOtpFailures(key) {
+  otpFailMap.delete(key);
+}
+
 function normalizeTarget(channel, raw) {
   const val = (raw || '').trim();
   if (channel === 'whatsapp') {
@@ -54,6 +68,7 @@ function createAndSendOtp({ channel, target, purpose, userId = null }) {
 }
 
 function verifyOtpRecord({ channel, target, purpose, code }) {
+  const key = `${channel}:${target}:${purpose}`;
   const now = Date.now();
   const row = db.prepare(`
     SELECT * FROM otp_codes
@@ -62,7 +77,16 @@ function verifyOtpRecord({ channel, target, purpose, code }) {
     LIMIT 1
   `).get(channel, target, purpose, String(code || '').trim(), now);
 
-  if (!row) return null;
+  if (!row) {
+    const count = recordOtpFailure(key);
+    if (count >= 5) {
+      db.prepare('UPDATE otp_codes SET used = 1 WHERE channel = ? AND target = ? AND purpose = ? AND used = 0').run(
+        channel, target, purpose
+      );
+    }
+    return null;
+  }
+  clearOtpFailures(key);
   db.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').run(row.id);
   return row;
 }
@@ -114,12 +138,10 @@ async function handleSendOtp(req, res, forcedChannel = null) {
       target,
       purpose,
       deliveryMode: result.mode,
-      devOtp: result.mode === 'simulated' ? result.code : undefined,
       message: `OTP sent via ${channel}`
     });
   } catch (err) {
-    console.error('Send OTP error:', err);
-    res.status(500).json({ error: err.message || 'Failed to send OTP' });
+    res.status(err.statusCode || 500).json({ error: err.message || 'Failed to send OTP' });
   }
 }
 
@@ -291,12 +313,10 @@ router.post('/recovery/request', async (req, res) => {
       channel,
       target: cleanTarget,
       deliveryMode: result.mode,
-      devOtp: result.mode === 'simulated' ? result.code : undefined,
       message: `Recovery OTP sent via ${channel}`
     });
   } catch (err) {
-    console.error('Recovery request error:', err);
-    res.status(500).json({ error: 'Failed to send recovery OTP' });
+    res.status(err.statusCode || 500).json({ error: err.message || 'Failed to send recovery OTP' });
   }
 });
 
