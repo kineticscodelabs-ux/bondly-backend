@@ -71,7 +71,7 @@ async function syncUserToPg(user) {
     await p.query(
       `INSERT INTO bondly_users (id, name, username, email, password_hash, phone, telegram_chat_id, two_fa_enabled, two_fa_channel, avatar, cover, bio, location, created_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-       ON CONFLICT (id) DO UPDATE SET
+       ON CONFLICT (username) DO UPDATE SET
          name = EXCLUDED.name,
          password_hash = COALESCE(EXCLUDED.password_hash, bondly_users.password_hash),
          phone = EXCLUDED.phone,
@@ -152,32 +152,47 @@ async function initCloudSql() {
     // 1. Hydrate local SQLite from Neon.tech (restores users/posts after ephemeral Render restarts)
     const remoteUsers = (await p.query('SELECT * FROM bondly_users')).rows;
     const upsertLocalUser = db.prepare(`
-      INSERT OR IGNORE INTO users (id, name, username, email, password_hash, phone, telegram_chat_id, two_fa_enabled, two_fa_channel, avatar, cover, bio, location, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO users (id, name, username, email, password_hash, phone, telegram_chat_id, two_fa_enabled, two_fa_channel, avatar, cover, bio, location, website, gender, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const userIdRemap = new Map();
+
     for (const u of remoteUsers) {
+      const existingByUsername = db.prepare('SELECT id FROM users WHERE username = ?').get(u.username);
+      if (existingByUsername) {
+        userIdRemap.set(u.id, existingByUsername.id);
+        continue;
+      }
       if (u.password_hash) {
-        upsertLocalUser.run(
-          u.id, u.name, u.username, u.email, u.password_hash,
-          u.phone || '', u.telegram_chat_id || '', u.two_fa_enabled ? 1 : 0,
-          u.two_fa_channel || 'whatsapp', u.avatar || '', u.cover || '',
-          u.bio || '', u.location || '', Number(u.created_at) || Date.now()
-        );
+        try {
+          upsertLocalUser.run(
+            u.id, u.name, u.username, u.email, u.password_hash,
+            u.phone || '', u.telegram_chat_id || '', u.two_fa_enabled ? 1 : 0,
+            u.two_fa_channel || 'whatsapp', u.avatar || '', u.cover || '',
+            u.bio || '', u.location || '', u.website || '', u.gender || 'Prefer not to say',
+            Number(u.created_at) || Date.now()
+          );
+        } catch {}
       }
     }
 
+    const validUserIds = new Set(db.prepare('SELECT id FROM users').all().map((r) => r.id));
     const remotePosts = (await p.query('SELECT * FROM bondly_posts')).rows;
     const upsertLocalPost = db.prepare(`
       INSERT OR IGNORE INTO posts (id, user_id, content, media_url, media_type, category, shared_post_id, shares_count, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const rp of remotePosts) {
-      upsertLocalPost.run(
-        rp.id, rp.user_id, rp.content || '', rp.media_url || '',
-        rp.media_type || '', rp.category || 'post', rp.shared_post_id || null,
-        rp.shares_count || 0, Number(rp.created_at) || Date.now(),
-        Number(rp.updated_at || rp.created_at) || Date.now()
-      );
+      const targetUserId = userIdRemap.get(rp.user_id) || rp.user_id;
+      if (!validUserIds.has(targetUserId)) continue;
+      try {
+        upsertLocalPost.run(
+          rp.id, targetUserId, rp.content || '', rp.media_url || '',
+          rp.media_type || '', rp.category || 'post', rp.shared_post_id || null,
+          rp.shares_count || 0, Number(rp.created_at) || Date.now(),
+          Number(rp.updated_at || rp.created_at) || Date.now()
+        );
+      } catch {}
     }
 
     // 2. Push any local users/posts (e.g. demo users) to Neon.tech
