@@ -47,8 +47,20 @@ async function connectBaileys() {
       }
 
       const baileys = await import('@whiskeysockets/baileys');
-      const makeWASocket = baileys.default || baileys.makeWASocket;
-      const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
+      const mod = baileys.useMultiFileAuthState ? baileys : (baileys.default || baileys);
+      const makeWASocket =
+        typeof baileys.makeWASocket === 'function'
+          ? baileys.makeWASocket
+          : typeof mod.makeWASocket === 'function'
+          ? mod.makeWASocket
+          : typeof baileys.default === 'function'
+          ? baileys.default
+          : mod.default;
+      const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = mod;
+
+      if (typeof makeWASocket !== 'function') {
+        throw new Error('Could not resolve makeWASocket from @whiskeysockets/baileys');
+      }
 
       const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
       const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
