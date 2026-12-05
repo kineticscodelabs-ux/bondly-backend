@@ -8,6 +8,20 @@ const { uploadMediaFile } = require('../utils/cloudMedia');
 
 const router = express.Router();
 
+function emitToPair(req, uid1, uid2, event, payload) {
+  const io = req.app.get('io');
+  const onlineUsers = req.app.get('onlineUsers');
+  if (!io || !onlineUsers) return;
+  for (const uid of new Set([uid1, uid2])) {
+    const sockets = onlineUsers.get(uid);
+    if (sockets) {
+      for (const sid of sockets) {
+        io.to(sid).emit(event, payload);
+      }
+    }
+  }
+}
+
 router.get('/conversations', authMiddleware, (req, res) => {
   const users = db.prepare(`
     SELECT id, name, username, avatar, bio, location
@@ -21,14 +35,17 @@ router.get('/conversations', authMiddleware, (req, res) => {
   const conversations = users.map((u) => {
     const lastMessage = db.prepare(`
       SELECT * FROM messages
-      WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
+      WHERE (
+        (sender_id = ? AND receiver_id = ? AND deleted_for_sender = 0)
+        OR (sender_id = ? AND receiver_id = ? AND deleted_for_receiver = 0)
+      )
       ORDER BY created_at DESC
       LIMIT 1
     `).get(req.userId, u.id, u.id, req.userId);
 
     const unreadCount = db.prepare(`
       SELECT COUNT(*) as c FROM messages
-      WHERE sender_id = ? AND receiver_id = ? AND is_read = 0
+      WHERE sender_id = ? AND receiver_id = ? AND is_read = 0 AND deleted_for_receiver = 0
     `).get(u.id, req.userId).c;
 
     return {
@@ -58,7 +75,10 @@ router.get('/:userId', authMiddleware, (req, res) => {
       rm.sender_id as reply_sender_id
     FROM messages m
     LEFT JOIN messages rm ON rm.id = m.reply_to_id
-    WHERE (m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?)
+    WHERE (
+      (m.sender_id = ? AND m.receiver_id = ? AND m.deleted_for_sender = 0)
+      OR (m.sender_id = ? AND m.receiver_id = ? AND m.deleted_for_receiver = 0)
+    )
     ORDER BY m.created_at ASC
   `).all(req.userId, peerId, peerId, req.userId);
 
@@ -83,46 +103,157 @@ router.post('/:userId', authMiddleware, upload.single('media'), async (req, res)
       return res.status(400).json({ error: 'Message cannot be empty' });
     }
 
+    const id = uuidv4();
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_read, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?)
+    `).run(id, req.userId, peerId, content, mediaUrl, mediaType, replyToId, now);
+
+    const message = db.prepare(`
+      SELECT m.*,
+        rm.content as reply_content,
+        rm.sender_id as reply_sender_id
+      FROM messages m
+      LEFT JOIN messages rm ON rm.id = m.reply_to_id
+      WHERE m.id = ?
+    `).get(id);
+
+    const io = req.app.get('io');
+    const onlineUsers = req.app.get('onlineUsers');
+
+    const peerSockets = onlineUsers?.get(peerId);
+    if (io && peerSockets) {
+      for (const sid of peerSockets) {
+        io.to(sid).emit('message:new', message);
+      }
+    }
+
+    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+    createNotification(io, onlineUsers, {
+      userId: peerId,
+      actorId: req.userId,
+      type: 'message',
+      entityId: req.userId,
+      message: `${actor.name} sent you a message: "${(content || 'Media').slice(0, 40)}"`
+    });
+
+    res.status(201).json({ message });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to send message' });
+  }
+});
+
+// Edit a sent message
+router.put('/:messageId', authMiddleware, (req, res) => {
+  const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.messageId);
+  if (!msg) return res.status(404).json({ error: 'Message not found' });
+  if (msg.sender_id !== req.userId) return res.status(403).json({ error: 'Only sender can edit' });
+  if (msg.deleted_for_everyone) return res.status(400).json({ error: 'Cannot edit deleted message' });
+
+  const content = (req.body.content || '').trim();
+  if (!content) return res.status(400).json({ error: 'Message cannot be empty' });
+
+  const editedAt = Date.now();
+  db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(content, editedAt, msg.id);
+
+  const updated = db.prepare(`
+    SELECT m.*, rm.content as reply_content, rm.sender_id as reply_sender_id
+    FROM messages m LEFT JOIN messages rm ON rm.id = m.reply_to_id
+    WHERE m.id = ?
+  `).get(msg.id);
+
+  emitToPair(req, msg.sender_id, msg.receiver_id, 'message:updated', updated);
+  res.json({ message: updated });
+});
+
+// Forward a message to another user
+router.post('/:messageId/forward', authMiddleware, (req, res) => {
+  const orig = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.messageId);
+  if (!orig || orig.deleted_for_everyone) {
+    return res.status(404).json({ error: 'Message not available to forward' });
+  }
+  const targetUserId = req.body.targetUserId;
+  if (!targetUserId) return res.status(400).json({ error: 'Target user required' });
+
   const id = uuidv4();
   const now = Date.now();
   db.prepare(`
-    INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_read, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?)
-  `).run(id, req.userId, peerId, content, mediaUrl, mediaType, replyToId, now);
+    INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_forwarded, is_read, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, NULL, '', 1, 0, ?)
+  `).run(id, req.userId, targetUserId, orig.content || '', orig.media_url || '', orig.media_type || '', now);
 
-  const message = db.prepare(`
-    SELECT m.*,
-      rm.content as reply_content,
-      rm.sender_id as reply_sender_id
-    FROM messages m
-    LEFT JOIN messages rm ON rm.id = m.reply_to_id
+  const forwarded = db.prepare(`
+    SELECT m.*, rm.content as reply_content, rm.sender_id as reply_sender_id
+    FROM messages m LEFT JOIN messages rm ON rm.id = m.reply_to_id
     WHERE m.id = ?
   `).get(id);
 
   const io = req.app.get('io');
   const onlineUsers = req.app.get('onlineUsers');
-
-  const peerSockets = onlineUsers?.get(peerId);
-  if (io && peerSockets) {
-    for (const sid of peerSockets) {
-      io.to(sid).emit('message:new', message);
+  const targetSockets = onlineUsers?.get(targetUserId);
+  if (io && targetSockets) {
+    for (const sid of targetSockets) {
+      io.to(sid).emit('message:new', forwarded);
     }
   }
 
-  const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
-  createNotification(io, onlineUsers, {
-    userId: peerId,
-    actorId: req.userId,
-    type: 'message',
-    entityId: req.userId,
-    message: `${actor.name} sent you a message: "${(content || 'Media').slice(0, 40)}"`
-  });
+  res.status(201).json({ message: forwarded });
+});
 
-  res.status(201).json({ message });
-  } catch (err) {
-    console.error('Send message error:', err);
-    res.status(500).json({ error: 'Failed to send message' });
+// Clear entire chat for current user only
+router.delete('/clear/:userId', authMiddleware, (req, res) => {
+  const peerId = req.params.userId;
+  db.prepare(`
+    UPDATE messages SET deleted_for_sender = 1
+    WHERE sender_id = ? AND receiver_id = ?
+  `).run(req.userId, peerId);
+  db.prepare(`
+    UPDATE messages SET deleted_for_receiver = 1
+    WHERE sender_id = ? AND receiver_id = ?
+  `).run(peerId, req.userId);
+
+  res.json({ ok: true });
+});
+
+// Delete for me | Delete for everyone | Unsend
+router.delete('/:messageId', authMiddleware, (req, res) => {
+  const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(req.params.messageId);
+  if (!msg) return res.status(404).json({ error: 'Message not found' });
+  if (msg.sender_id !== req.userId && msg.receiver_id !== req.userId) {
+    return res.status(403).json({ error: 'Not authorized' });
   }
+
+  const mode = req.query.mode || 'me';
+
+  if (mode === 'me') {
+    if (msg.sender_id === req.userId) {
+      db.prepare('UPDATE messages SET deleted_for_sender = 1 WHERE id = ?').run(msg.id);
+    } else {
+      db.prepare('UPDATE messages SET deleted_for_receiver = 1 WHERE id = ?').run(msg.id);
+    }
+    return res.json({ ok: true, mode: 'me', messageId: msg.id });
+  }
+
+  if (msg.sender_id !== req.userId) {
+    return res.status(403).json({ error: 'Only sender can unsend or delete for everyone' });
+  }
+
+  if (mode === 'unsend') {
+    db.prepare('DELETE FROM messages WHERE id = ?').run(msg.id);
+    emitToPair(req, msg.sender_id, msg.receiver_id, 'message:deleted', { messageId: msg.id });
+    return res.json({ ok: true, mode: 'unsend', messageId: msg.id });
+  }
+
+  // mode === 'everyone'
+  db.prepare(`
+    UPDATE messages SET deleted_for_everyone = 1, content = '', media_url = '', media_type = '', reaction = ''
+    WHERE id = ?
+  `).run(msg.id);
+
+  const updated = db.prepare('SELECT * FROM messages WHERE id = ?').get(msg.id);
+  emitToPair(req, msg.sender_id, msg.receiver_id, 'message:updated', updated);
+  res.json({ ok: true, mode: 'everyone', message: updated });
 });
 
 router.post('/:messageId/react', authMiddleware, (req, res) => {
@@ -133,17 +264,7 @@ router.post('/:messageId/react', authMiddleware, (req, res) => {
   const nextReaction = msg.reaction === reaction ? '' : reaction;
   db.prepare('UPDATE messages SET reaction = ? WHERE id = ?').run(nextReaction, msg.id);
 
-  const io = req.app.get('io');
-  const onlineUsers = req.app.get('onlineUsers');
-  for (const uid of [msg.sender_id, msg.receiver_id]) {
-    const sockets = onlineUsers?.get(uid);
-    if (io && sockets) {
-      for (const sid of sockets) {
-        io.to(sid).emit('message:reaction', { messageId: msg.id, reaction: nextReaction });
-      }
-    }
-  }
-
+  emitToPair(req, msg.sender_id, msg.receiver_id, 'message:reaction', { messageId: msg.id, reaction: nextReaction });
   res.json({ messageId: msg.id, reaction: nextReaction });
 });
 

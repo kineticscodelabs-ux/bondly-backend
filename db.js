@@ -167,6 +167,21 @@ try {
 try {
   db.exec(`ALTER TABLE users ADD COLUMN gender TEXT DEFAULT 'Prefer not to say';`);
 } catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN edited_at INTEGER DEFAULT NULL;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN is_forwarded INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN deleted_for_sender INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN deleted_for_receiver INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN deleted_for_everyone INTEGER DEFAULT 0;`);
+} catch {}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS user_settings (
