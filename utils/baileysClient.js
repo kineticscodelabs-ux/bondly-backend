@@ -56,14 +56,14 @@ async function connectBaileys() {
           : typeof baileys.default === 'function'
           ? baileys.default
           : mod.default;
-      const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = mod;
+      const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = mod;
 
       if (typeof makeWASocket !== 'function') {
         throw new Error('Could not resolve makeWASocket from @whiskeysockets/baileys');
       }
 
       const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-      const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
+      const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: [2, 3000, 1020608463] }));
 
       status = 'connecting';
       latestQrDataUrl = null;
@@ -72,7 +72,8 @@ async function connectBaileys() {
         version,
         auth: state,
         logger: silentLogger,
-        browser: ['Bondly', 'Chrome', '1.0.0'],
+        browser: Browsers ? Browsers.macOS('Chrome') : ['Mac OS', 'Chrome', '14.4.1'],
+        connectTimeoutMs: 60000,
         syncFullHistory: false,
         markOnlineOnConnect: false
       });
@@ -93,6 +94,7 @@ async function connectBaileys() {
         } else if (connection === 'close') {
           const code = lastDisconnect?.error?.output?.statusCode;
           const loggedOut = code === DisconnectReason.loggedOut;
+          const restartRequired = code === DisconnectReason.restartRequired || code === 515;
           sock = null;
           latestQrDataUrl = null;
           status = 'disconnected';
@@ -100,12 +102,13 @@ async function connectBaileys() {
             fs.rmSync(AUTH_DIR, { recursive: true, force: true });
             console.log('[Baileys] Session logged out and cleared.');
           } else {
-            console.log('[Baileys] Connection closed, will reconnect on demand or after backoff.');
+            const delay = restartRequired ? 100 : 5000;
+            console.log(`[Baileys] Connection closed (code ${code}), reconnecting in ${delay}ms...`);
             setTimeout(() => {
               if (fs.existsSync(AUTH_DIR)) {
                 connectBaileys().catch(() => {});
               }
-            }, 5000);
+            }, delay);
           }
         }
       });
