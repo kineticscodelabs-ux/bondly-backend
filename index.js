@@ -39,7 +39,11 @@ const allowedOrigins = (process.env.FRONTEND_URL || '')
 
 const corsOrigin = allowedOrigins.length > 0
   ? (origin, cb) => {
-      if (!origin || allowedOrigins.includes(origin.replace(/\/+$/, ''))) {
+      if (
+        !origin ||
+        allowedOrigins.includes(origin.replace(/\/+$/, '')) ||
+        origin.includes('onrender.com')
+      ) {
         return cb(null, true);
       }
       return cb(new Error('Not allowed by CORS'));
