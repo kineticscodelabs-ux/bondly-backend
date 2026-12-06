@@ -47,10 +47,13 @@ const allowedOrigins = (process.env.FRONTEND_URL || '')
 
 const corsOrigin = allowedOrigins.length > 0
   ? (origin, cb) => {
+      const cleanOrigin = origin ? origin.replace(/\/+$/, '') : '';
       if (
         !origin ||
-        allowedOrigins.includes(origin.replace(/\/+$/, '')) ||
-        origin.includes('onrender.com')
+        allowedOrigins.includes(cleanOrigin) ||
+        cleanOrigin.endsWith('.vercel.app') ||
+        cleanOrigin.endsWith('kineticcodelabs.in') ||
+        cleanOrigin.includes('onrender.com')
       ) {
         return cb(null, true);
       }
