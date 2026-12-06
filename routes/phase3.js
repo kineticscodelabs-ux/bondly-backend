@@ -294,4 +294,55 @@ router.post('/algorithm/reset', authMiddleware, (req, res) => {
   res.json({ ok: true, feed_weights: JSON.parse(defaults) });
 });
 
+// 11. GIF Search (Giphy API if configured, else curated animated reaction GIFs)
+const CURATED_GIFS = [
+  { id: 'g1', title: 'Happy Dance', tags: 'happy dance party celebrate', url: 'https://media.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.gif' },
+  { id: 'g2', title: 'Heart Love', tags: 'love heart cute', url: 'https://media.giphy.com/media/26BRv0ThflsHCqDrG/giphy.gif' },
+  { id: 'g3', title: 'Fire Lit', tags: 'fire lit awesome cool', url: 'https://media.giphy.com/media/3o7abB06u9bNzA8lu8/giphy.gif' },
+  { id: 'g4', title: 'Laughing LOL', tags: 'laugh haha lol funny', url: 'https://media.giphy.com/media/ZqlvCTNHpqrio/giphy.gif' },
+  { id: 'g5', title: 'Mind Blown Wow', tags: 'wow mind blown shocked', url: 'https://media.giphy.com/media/xT0xeJpnrWC4XWblEk/giphy.gif' },
+  { id: 'g6', title: 'Clapping Applause', tags: 'clap bravo congrats', url: 'https://media.giphy.com/media/l3q2XhfQ8oCkm1Ts4/giphy.gif' },
+  { id: 'g7', title: 'Thumbs Up Cool', tags: 'thumbs up ok yes cool', url: 'https://media.giphy.com/media/111ebonMs90YLu/giphy.gif' },
+  { id: 'g8', title: 'Sad Cry', tags: 'sad cry sorry', url: 'https://media.giphy.com/media/d2lcHJTG5Tscg/giphy.gif' }
+];
+
+router.get('/gifs', authMiddleware, async (req, res) => {
+  const q = (req.query.q || '').trim().toLowerCase();
+  const giphyKey = process.env.GIPHY_API_KEY;
+  if (giphyKey) {
+    try {
+      const endpoint = q
+        ? `https://api.giphy.com/v1/gifs/search?api_key=${giphyKey}&q=${encodeURIComponent(q)}&limit=12&rating=pg-13`
+        : `https://api.giphy.com/v1/gifs/trending?api_key=${giphyKey}&limit=12&rating=pg-13`;
+      const r = await fetch(endpoint);
+      const data = await r.json();
+      if (Array.isArray(data.data)) {
+        return res.json({
+          gifs: data.data.map((g) => ({
+            id: g.id,
+            title: g.title || 'GIF',
+            url: g.images?.fixed_height?.url || g.images?.original?.url
+          }))
+        });
+      }
+    } catch {}
+  }
+  const filtered = q
+    ? CURATED_GIFS.filter((g) => g.title.toLowerCase().includes(q) || g.tags.includes(q))
+    : CURATED_GIFS;
+  res.json({ gifs: filtered.length ? filtered : CURATED_GIFS });
+});
+
+// 12. Story Emoji Slider Rating
+router.post('/stories/:id/slider', authMiddleware, (req, res) => {
+  const value = Math.max(0, Math.min(100, Number(req.body.value) || 0));
+  const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(req.params.id);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  db.prepare('INSERT INTO story_reactions (id, story_id, user_id, type, created_at) VALUES (?, ?, ?, ?, ?)').run(
+    uuidv4(), story.id, req.userId, `slider:${value}%`, Date.now()
+  );
+  res.json({ ok: true, value });
+});
+
 module.exports = router;
