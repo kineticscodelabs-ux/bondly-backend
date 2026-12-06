@@ -271,7 +271,12 @@ io.on('connection', (socket) => {
   });
 
   // WebRTC Voice & Video Call Signaling (+ Offline Missed Call WhatsApp/Telegram Alert)
+  const isBlockedPair = (a, b) => !!db.prepare(
+    `SELECT 1 FROM user_relations WHERE ((user_id = ? AND target_id = ?) OR (user_id = ? AND target_id = ?)) AND type = 'blocked'`
+  ).get(a, b, b, a);
+
   socket.on('call:offer', ({ to, offer, callType, caller }) => {
+    if (!to || isBlockedPair(userId, to)) return;
     const targetSockets = onlineUsers.get(to);
     if (!targetSockets || targetSockets.size === 0) {
       const peer = db.prepare('SELECT phone, telegram_chat_id FROM users WHERE id = ?').get(to);
@@ -296,6 +301,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('call:ice-candidate', ({ to, candidate }) => {
+    if (!to || isBlockedPair(userId, to)) return;
     emitToUser(to, 'call:ice-candidate', { from: userId, candidate });
   });
 

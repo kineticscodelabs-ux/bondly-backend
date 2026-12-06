@@ -7,7 +7,8 @@ const {
   ingestTelemetryBatch,
   formatProfileSummary,
   getAbExperimentMetrics,
-  trainUserActionWeights
+  trainUserActionWeights,
+  evaluateRankerOffline
 } = require('../utils/mlEngine');
 
 const router = express.Router();
@@ -18,7 +19,7 @@ router.get('/profile', authMiddleware, (req, res) => {
 });
 
 router.post('/telemetry', authMiddleware, (req, res) => {
-  const events = Array.isArray(req.body.events) ? req.body.events : [];
+  const events = Array.isArray(req.body.events) ? req.body.events.slice(0, 25) : [];
   const io = req.app.get('io');
   const updated = ingestTelemetryBatch(req.userId, events, io);
   res.json({ profile: formatProfileSummary(updated), processed: events.length });
@@ -101,6 +102,10 @@ router.post('/train', authMiddleware, (req, res) => {
   const summary = formatProfileSummary(updated);
   req.app.get('io')?.to(`user:${req.userId}`).emit('ml:profile_updated', summary);
   res.json({ ...result, profile: summary });
+});
+
+router.get('/evaluate', authMiddleware, (req, res) => {
+  res.json(evaluateRankerOffline(req.userId));
 });
 
 router.get('/experiments', authMiddleware, (req, res) => {

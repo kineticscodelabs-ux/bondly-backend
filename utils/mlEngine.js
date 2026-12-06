@@ -524,10 +524,15 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
   let userVec64 = Array.isArray(profile.userVecHash64) && profile.userVecHash64.length === EMBEDDING_DIM ? [...profile.userVecHash64] : [];
   let userVec768 = Array.isArray(profile.userVecNeural768) ? [...profile.userVecNeural768] : [];
 
-  for (const raw of events.slice(0, 40)) {
+  const seenInBatch = new Set();
+
+  for (const raw of events.slice(0, 25)) {
     const eventType = String(raw.event_type || 'view').slice(0, 32);
     const entityType = String(raw.entity_type || 'post').slice(0, 24);
     const entityId = String(raw.entity_id || '').slice(0, 80);
+    const dedupKey = `${eventType}:${entityId}`;
+    if (entityId && seenInBatch.has(dedupKey)) continue;
+    seenInBatch.add(dedupKey);
     const dwellMs = Math.max(0, Math.min(300000, Number(raw.dwell_ms || 0)));
     const watchPct = Math.max(0, Math.min(100, Number(raw.watch_pct || 0)));
     const scrollVelocity = Math.max(0, Math.min(10000, Number(raw.scroll_velocity || 0)));
@@ -1469,6 +1474,80 @@ function getCreatorDataAnalysis(userId) {
   };
 }
 
+function evaluateRankerOffline(userId) {
+  const rows = db.prepare(`
+    SELECT event_type, entity_id, dwell_ms, watch_pct
+    FROM user_telemetry_events
+    WHERE user_id = ? AND entity_id != ''
+    ORDER BY created_at DESC
+    LIMIT 200
+  `).all(userId);
+
+  const labelMap = new Map();
+  for (const r of rows) {
+    const isPos =
+      ['vibe_replay', 'share', 'dm_share', 'save', 'comment', 'reaction', 'video_unmute', 'image_zoom'].includes(r.event_type) ||
+      (r.event_type === 'dwell' && r.dwell_ms >= 3500) ||
+      (r.event_type === 'vibe_watch' && r.watch_pct >= 65);
+    const isNeg =
+      ['fast_swipe', 'skip', 'not_interested', 'comment_hesitation'].includes(r.event_type) ||
+      (r.event_type === 'dwell' && r.dwell_ms > 0 && r.dwell_ms < 1300);
+    if (!labelMap.has(r.entity_id) && (isPos || isNeg)) {
+      labelMap.set(r.entity_id, isPos ? 1 : 0);
+    }
+  }
+
+  const candidateIds = [...labelMap.keys()];
+  if (candidateIds.length < 2) {
+    return { evaluatedItems: candidateIds.length, ndcg10: null, baselineNdcg10: null, pairwiseAuc: null, note: 'Need at least 2 labeled interactions for offline replay' };
+  }
+
+  const placeholders = candidateIds.map(() => '?').join(',');
+  const rawPosts = db.prepare(`SELECT * FROM posts WHERE id IN (${placeholders})`).all(...candidateIds);
+  if (rawPosts.length < 2) {
+    return { evaluatedItems: rawPosts.length, ndcg10: null, baselineNdcg10: null, pairwiseAuc: null };
+  }
+
+  const mlRanked = rankPostsForUser(userId, rawPosts).posts;
+  const baselineRanked = [...rawPosts].sort((a, b) => b.created_at - a.created_at);
+
+  const computeNdcg10 = (list) => {
+    const top = list.slice(0, 10);
+    let dcg = 0;
+    const rels = top.map((p) => labelMap.get(p.id) || 0);
+    for (let i = 0; i < rels.length; i++) {
+      dcg += rels[i] / Math.log2(i + 2);
+    }
+    const ideal = [...rels].sort((a, b) => b - a);
+    let idcg = 0;
+    for (let i = 0; i < ideal.length; i++) {
+      idcg += ideal[i] / Math.log2(i + 2);
+    }
+    return idcg > 0 ? Number((dcg / idcg).toFixed(4)) : 0;
+  };
+
+  // Pairwise AUC across ML ranked order
+  let posPairs = 0;
+  let concordant = 0;
+  for (let i = 0; i < mlRanked.length; i++) {
+    for (let j = i + 1; j < mlRanked.length; j++) {
+      const li = labelMap.get(mlRanked[i].id) || 0;
+      const lj = labelMap.get(mlRanked[j].id) || 0;
+      if (li !== lj) {
+        posPairs += 1;
+        if (li > lj) concordant += 1;
+      }
+    }
+  }
+
+  return {
+    evaluatedItems: rawPosts.length,
+    ndcg10: computeNdcg10(mlRanked),
+    baselineNdcg10: computeNdcg10(baselineRanked),
+    pairwiseAuc: posPairs > 0 ? Number((concordant / posPairs).toFixed(4)) : null
+  };
+}
+
 module.exports = {
   ALL_MOODS,
   classifyContent,
@@ -1486,6 +1565,7 @@ module.exports = {
   getAbExperimentMetrics,
   enrichPostMultimodalAsync,
   trainUserActionWeights,
+  evaluateRankerOffline,
   computeDenseEmbedding,
   cosineSim
 };
