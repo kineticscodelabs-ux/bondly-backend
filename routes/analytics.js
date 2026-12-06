@@ -65,16 +65,22 @@ router.get('/ice-servers', authMiddleware, async (req, res) => {
     { urls: 'stun:stun.cloudflare.com:3478' }
   ];
 
+  const meteredDomainRaw = (process.env.METERED_DOMAIN || process.env.METERED_APP_NAME || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const meteredKey = (process.env.METERED_API_KEY || process.env.METERED_SECRET_KEY || '').trim();
+  const meteredHost = meteredDomainRaw
+    ? (meteredDomainRaw.includes('.') ? meteredDomainRaw : `${meteredDomainRaw}.metered.live`)
+    : '';
+
   if (process.env.TURN_URL && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
     iceServers.push({
       urls: process.env.TURN_URL,
       username: process.env.TURN_USERNAME,
       credential: process.env.TURN_CREDENTIAL
     });
-  } else if (process.env.METERED_APP_NAME && process.env.METERED_API_KEY) {
+  } else if (meteredHost && meteredKey) {
     try {
       const resp = await fetch(
-        `https://${encodeURIComponent(process.env.METERED_APP_NAME)}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(process.env.METERED_API_KEY)}`,
+        `https://${meteredHost}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredKey)}`,
         { signal: AbortSignal.timeout(3500) }
       );
       if (resp.ok) {
