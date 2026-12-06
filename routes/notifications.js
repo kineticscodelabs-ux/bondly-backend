@@ -32,7 +32,10 @@ router.get('/', authMiddleware, (req, res) => {
     }
   }));
 
-  const ranked = rankNotifications(req.userId, notifications);
+  let ranked = notifications;
+  try {
+    ranked = rankNotifications(req.userId, notifications);
+  } catch {}
   const unreadCount = ranked.filter((n) => !n.is_read).length;
   res.json({ notifications: ranked, unreadCount });
 });
