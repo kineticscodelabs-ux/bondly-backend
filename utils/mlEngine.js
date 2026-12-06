@@ -1460,17 +1460,21 @@ function getCreatorDataAnalysis(userId) {
     .sort((a, b) => b.engagement - a.engagement);
 
   const bestMoodObj = moodBreakdown[0] || { mood: 'chill' };
+  const hasData = posts.length > 0 && hourlyActivity.some((h) => h.score > 0);
 
   return {
+    hasData,
     hourlyActivity,
     formatBreakdown,
     moodBreakdown,
-    aiCoach: {
-      bestHour: bestHourObj.label,
-      bestFormat: bestFormatObj.format,
-      bestMood: bestMoodObj.mood,
-      recommendation: `Your audience peaks around ${bestHourObj.label}. Posting a "${bestMoodObj.mood}" ${bestFormatObj.format} is predicted to maximize dwell time & completion.`
-    }
+    aiCoach: hasData
+      ? {
+          bestHour: bestHourObj.label,
+          bestFormat: bestFormatObj.format,
+          bestMood: bestMoodObj.mood,
+          recommendation: `Your audience peaks around ${bestHourObj.label}. Posting a "${bestMoodObj.mood}" ${bestFormatObj.format} is predicted to maximize dwell time & completion.`
+        }
+      : null
   };
 }
 
