@@ -39,8 +39,12 @@ router.get('/feed', authMiddleware, (req, res) => {
   const blockedSet = new Set(
     db.prepare(`SELECT target_id FROM user_relations WHERE user_id = ? AND type = 'blocked'`).all(req.userId).map((r) => r.target_id)
   );
+  const followSet = new Set(
+    db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
+  );
   let posts = rawPosts
     .filter((p) => !blockedSet.has(p.user_id))
+    .filter((p) => !p.is_trial || p.user_id === req.userId || !followSet.has(p.user_id))
     .map((p) => hydratePost(p, req.userId));
 
   if (sort === 'custom') {
@@ -92,63 +96,104 @@ router.get('/explore', authMiddleware, (req, res) => {
   res.json({ posts });
 });
 
-router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
-  try {
-    const content = (req.body.content || '').trim();
-    let mediaUrl = '';
-    let mediaType = '';
+router.post(
+  '/',
+  authMiddleware,
+  upload.fields([
+    { name: 'media', maxCount: 1 },
+    { name: 'mediaFiles', maxCount: 6 }
+  ]),
+  async (req, res) => {
+    try {
+      const content = (req.body.content || '').trim();
+      let mediaUrl = '';
+      let mediaType = '';
+      const mediaUrls = [];
 
-    if (req.file) {
-      const uploaded = await uploadMediaFile(req.file);
-      mediaUrl = uploaded.url;
-      mediaType = uploaded.mediaType;
-    }
+      const singleFile = req.file || req.files?.media?.[0];
+      const multiFiles = req.files?.mediaFiles || [];
 
-    if (!content && !mediaUrl) {
-      return res.status(400).json({ error: 'Post cannot be empty' });
-    }
-    const mod = analyzeTextSafety(content);
-    if (!mod.safe) {
-      return res.status(400).json({ error: mod.reasons[0] || 'Content blocked by AI moderation' });
-    }
+      if (multiFiles.length > 0) {
+        for (const f of multiFiles) {
+          const uploaded = await uploadMediaFile(f);
+          mediaUrls.push(uploaded.url);
+        }
+        mediaUrl = mediaUrls[0] || '';
+        mediaType = 'image';
+      } else if (singleFile) {
+        const uploaded = await uploadMediaFile(singleFile);
+        mediaUrl = uploaded.url;
+        mediaType = uploaded.mediaType;
+      }
 
-    let category = 'post';
-    if (mediaType === 'video') {
-      category = 'vibe';
-    } else if (mediaType === 'image') {
-      category = 'post';
-    } else {
-      category = req.body.category === 'post' ? 'post' : 'fragment';
-    }
+      const pollQuestion = (req.body.pollQuestion || '').trim();
+      let pollOptions = [];
+      try {
+        if (req.body.pollOptions) {
+          pollOptions = Array.isArray(req.body.pollOptions)
+            ? req.body.pollOptions
+            : JSON.parse(req.body.pollOptions);
+        }
+      } catch {
+        pollOptions = String(req.body.pollOptions || '').split(',').map((s) => s.trim()).filter(Boolean);
+      }
 
-    const scheduledAt = req.body.scheduledAt ? Number(req.body.scheduledAt) : null;
-    const amaQuestion = (req.body.amaQuestion || '').trim();
-    let collabUserId = null;
-    if (req.body.collabUsername) {
-      const cleanCollab = req.body.collabUsername.trim().replace(/^@/, '').toLowerCase();
-      const collabUser = db.prepare('SELECT id FROM users WHERE username = ?').get(cleanCollab);
-      if (collabUser && collabUser.id !== req.userId) collabUserId = collabUser.id;
-    }
+      if (!content && !mediaUrl && !pollQuestion) {
+        return res.status(400).json({ error: 'Post cannot be empty' });
+      }
+      const mod = analyzeTextSafety(content);
+      if (!mod.safe) {
+        return res.status(400).json({ error: mod.reasons[0] || 'Content blocked by AI moderation' });
+      }
 
-    const id = uuidv4();
-    const now = Date.now();
-    db.prepare(`
-      INSERT INTO posts (id, user_id, content, media_url, media_type, category, scheduled_at, collab_user_id, ama_question, shared_post_id, shares_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
-    `).run(id, req.userId, content, mediaUrl, mediaType, category, scheduledAt, collabUserId, amaQuestion, now, now);
+      let category = 'post';
+      if (mediaType === 'video') {
+        category = 'vibe';
+      } else if (mediaType === 'image' || pollQuestion) {
+        category = 'post';
+      } else {
+        category = req.body.category === 'post' ? 'post' : 'fragment';
+      }
 
-    const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
-    syncPostToPg(rawPost);
-    const post = hydratePost(rawPost, req.userId);
-    if (!scheduledAt || scheduledAt <= now) {
-      req.app.get('io')?.emit('post:new', post);
+      const scheduledAt = req.body.scheduledAt ? Number(req.body.scheduledAt) : null;
+      const amaQuestion = (req.body.amaQuestion || '').trim();
+      const isTrial = req.body.isTrial === 'true' || req.body.isTrial === true ? 1 : 0;
+      const feeling = (req.body.feeling || '').trim();
+      const locationTag = (req.body.locationTag || '').trim();
+
+      let collabUserId = null;
+      if (req.body.collabUsername) {
+        const cleanCollab = req.body.collabUsername.trim().replace(/^@/, '').toLowerCase();
+        const collabUser = db.prepare('SELECT id FROM users WHERE username = ?').get(cleanCollab);
+        if (collabUser && collabUser.id !== req.userId) collabUserId = collabUser.id;
+      }
+
+      const id = uuidv4();
+      const now = Date.now();
+      db.prepare(`
+        INSERT INTO posts (id, user_id, content, media_url, media_type, media_urls, category, is_trial, feeling, location_tag, poll_question, poll_options, poll_votes, scheduled_at, collab_user_id, ama_question, shared_post_id, shares_count, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, NULL, 0, ?, ?)
+      `).run(
+        id, req.userId, content, mediaUrl, mediaType,
+        mediaUrls.length ? JSON.stringify(mediaUrls) : '',
+        category, isTrial, feeling, locationTag,
+        pollQuestion, pollOptions.length ? JSON.stringify(pollOptions) : '',
+        scheduledAt, collabUserId, amaQuestion, now, now
+      );
+
+      const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+      syncPostToPg(rawPost);
+      const post = hydratePost(rawPost, req.userId);
+      if ((!scheduledAt || scheduledAt <= now) && !isTrial) {
+        req.app.get('io')?.emit('post:new', post);
+      }
+      res.status(201).json({ post, scheduled: !!(scheduledAt && scheduledAt > now) });
+    } catch (err) {
+      console.error('Create post error:', err);
+      res.status(500).json({ error: 'Failed to create post' });
     }
-    res.status(201).json({ post, scheduled: !!(scheduledAt && scheduledAt > now) });
-  } catch (err) {
-    console.error('Create post error:', err);
-    res.status(500).json({ error: 'Failed to create post' });
   }
-});
+);
 
 router.put('/:id', authMiddleware, (req, res) => {
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);

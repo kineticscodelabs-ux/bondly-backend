@@ -218,6 +218,120 @@ try {
 try {
   db.exec(`ALTER TABLE groups ADD COLUMN pod_topic TEXT DEFAULT '';`);
 } catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN is_trial INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN feeling TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN location_tag TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN media_urls TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN poll_question TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN poll_options TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN poll_votes TEXT DEFAULT '{}';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE stories ADD COLUMN audience TEXT DEFAULT 'public';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE stories ADD COLUMN sticker_poll_q TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE stories ADD COLUMN sticker_poll_opts TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE stories ADD COLUMN sticker_poll_votes TEXT DEFAULT '{}';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE stories ADD COLUMN countdown_label TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE stories ADD COLUMN countdown_at INTEGER DEFAULT NULL;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE stories ADD COLUMN link_url TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN view_once INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN viewed_at INTEGER DEFAULT NULL;`);
+} catch {}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    post_id TEXT DEFAULT NULL,
+    content TEXT NOT NULL,
+    music_tag TEXT DEFAULT '',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS chat_locks (
+    user_id TEXT NOT NULL,
+    peer_id TEXT NOT NULL,
+    secret_code TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, peer_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS channels (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    creator_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS channel_posts (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    question_prompt TEXT DEFAULT '',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY,
+    creator_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    city TEXT DEFAULT '',
+    event_date TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    attendees TEXT DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS marketplace_items (
+    id TEXT PRIMARY KEY,
+    seller_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    price TEXT NOT NULL,
+    city TEXT DEFAULT '',
+    image_url TEXT DEFAULT '',
+    description TEXT DEFAULT '',
+    votes TEXT DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (seller_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS golden_passes (

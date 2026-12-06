@@ -59,8 +59,15 @@ router.get('/conversations', authMiddleware, (req, res) => {
     };
   });
 
+  const lockedSet = new Set(
+    db.prepare('SELECT peer_id FROM chat_locks WHERE user_id = ?').all(req.userId).map((r) => r.peer_id)
+  );
+  const unlockedParam = (req.query.unlocked || '').split(',').filter(Boolean);
+  const unlockedSet = new Set(unlockedParam);
+
   conversations.sort((a, b) => (b.lastMessage?.created_at || 0) - (a.lastMessage?.created_at || 0));
-  res.json({ conversations });
+  const visible = conversations.filter((c) => !lockedSet.has(c.user.id) || unlockedSet.has(c.user.id));
+  res.json({ conversations: visible, hasLockedChats: lockedSet.size > 0 });
 });
 
 router.get('/:userId', authMiddleware, (req, res) => {
@@ -107,10 +114,11 @@ router.post('/:userId', authMiddleware, upload.single('media'), async (req, res)
     const id = uuidv4();
     const now = Date.now();
     const isVanish = req.body.isVanish === 'true' || req.body.isVanish === true ? 1 : 0;
+    const viewOnce = req.body.viewOnce === 'true' || req.body.viewOnce === true ? 1 : 0;
     db.prepare(`
-      INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_vanish, is_read, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?)
-    `).run(id, req.userId, peerId, content, mediaUrl, mediaType, replyToId, isVanish, now);
+      INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_vanish, view_once, is_read, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, ?)
+    `).run(id, req.userId, peerId, content, mediaUrl, mediaType, replyToId, isVanish, viewOnce, now);
 
     const message = db.prepare(`
       SELECT m.*,

@@ -169,6 +169,9 @@ function hydratePost(post, currentUserId) {
 
   return {
     ...post,
+    media_urls: post.media_urls ? JSON.parse(post.media_urls) : [],
+    poll_options: post.poll_options ? JSON.parse(post.poll_options) : [],
+    poll_votes: post.poll_votes ? JSON.parse(post.poll_votes) : {},
     author,
     collabAuthor,
     reactions,

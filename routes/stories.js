@@ -40,6 +40,13 @@ router.get('/', authMiddleware, (req, res) => {
       media_type: s.media_type,
       text_content: s.text_content,
       bg_color: s.bg_color,
+      audience: s.audience || 'public',
+      sticker_poll_q: s.sticker_poll_q || '',
+      sticker_poll_opts: s.sticker_poll_opts ? JSON.parse(s.sticker_poll_opts) : [],
+      sticker_poll_votes: s.sticker_poll_votes ? JSON.parse(s.sticker_poll_votes) : {},
+      countdown_label: s.countdown_label || '',
+      countdown_at: s.countdown_at || null,
+      link_url: s.link_url || '',
       created_at: s.created_at,
       expires_at: s.expires_at,
       reactions,
@@ -83,11 +90,19 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
     const id = uuidv4();
     const now = Date.now();
     const expiresAt = now + 24 * 60 * 60 * 1000;
+    const audience = req.body.audience === 'close_friends' ? 'close_friends' : 'public';
+    const stickerPollQ = (req.body.stickerPollQ || '').trim();
+    const stickerPollOpts = req.body.stickerPollOpts
+      ? JSON.stringify(String(req.body.stickerPollOpts).split(',').map((s) => s.trim()).filter(Boolean))
+      : '';
+    const countdownLabel = (req.body.countdownLabel || '').trim();
+    const countdownAt = req.body.countdownAt ? Number(req.body.countdownAt) : null;
+    const linkUrl = (req.body.linkUrl || '').trim();
 
     db.prepare(`
-      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, now, expiresAt);
+      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, audience, sticker_poll_q, sticker_poll_opts, sticker_poll_votes, countdown_label, countdown_at, link_url, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?)
+    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, now, expiresAt);
 
     res.status(201).json({ id });
   } catch (err) {
