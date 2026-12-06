@@ -324,21 +324,27 @@ router.get('/gifs', authMiddleware, async (req, res) => {
         : `https://api.giphy.com/v1/gifs/trending?api_key=${giphyKey}&limit=15&rating=pg-13`;
       const r = await fetch(endpoint);
       const data = await r.json();
-      if (Array.isArray(data.data)) {
-        const trimmed = data.data.map((g) => ({
-          id: g.id,
-          title: (g.title || 'GIF').slice(0, 40),
-          url: g.images?.fixed_height?.url || g.images?.original?.url
-        }));
-        gifCache.set(q, { gifs: trimmed, cachedAt: Date.now() });
-        if (gifCache.size > 150) {
-          const oldestKey = gifCache.keys().next().value;
-          gifCache.delete(oldestKey);
+      if (Array.isArray(data.data) && data.data.length > 0) {
+        const trimmed = data.data
+          .map((g) => ({
+            id: g.id,
+            title: (g.title || 'GIF').slice(0, 40),
+            url: g.images?.fixed_height?.url || g.images?.original?.url
+          }))
+          .filter((g) => g.url);
+        if (trimmed.length > 0) {
+          gifCache.set(q, { gifs: trimmed, cachedAt: Date.now() });
+          if (gifCache.size > 150) {
+            const oldestKey = gifCache.keys().next().value;
+            gifCache.delete(oldestKey);
+          }
+          return res.json({ gifs: trimmed, cached: false });
         }
-        return res.json({ gifs: trimmed, cached: false });
       }
     } catch {}
   }
+
+  // Fallback to public Tenor/Giphy-compatible curated list if GIPHY_API_KEY is missing or empty
   const filtered = q
     ? CURATED_GIFS.filter((g) => g.title.toLowerCase().includes(q) || g.tags.includes(q))
     : CURATED_GIFS;
