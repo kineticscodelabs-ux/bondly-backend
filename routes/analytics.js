@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
+const { getCreatorDataAnalysis } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -52,7 +53,8 @@ router.get('/creator', authMiddleware, (req, res) => {
       totalShares,
       totalEngagement: totalReactions + totalComments + totalShares
     },
-    topPosts: postPerformance.slice(0, 5)
+    topPosts: postPerformance.slice(0, 5),
+    dataAnalysis: getCreatorDataAnalysis(userId)
   });
 });
 

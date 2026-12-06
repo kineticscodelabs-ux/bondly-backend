@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
+const { rankNotifications } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -31,8 +32,9 @@ router.get('/', authMiddleware, (req, res) => {
     }
   }));
 
-  const unreadCount = notifications.filter((n) => !n.is_read).length;
-  res.json({ notifications, unreadCount });
+  const ranked = rankNotifications(req.userId, notifications);
+  const unreadCount = ranked.filter((n) => !n.is_read).length;
+  res.json({ notifications: ranked, unreadCount });
 });
 
 router.put('/read-all', authMiddleware, (req, res) => {

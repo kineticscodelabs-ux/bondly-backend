@@ -2,6 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
+const { rankLiveStreamsForUser } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -13,7 +14,7 @@ router.get('/', authMiddleware, (req, res) => {
     WHERE l.is_active = 1
     ORDER BY l.started_at DESC
   `).all();
-  res.json({ streams });
+  res.json({ streams: rankLiveStreamsForUser(req.userId, streams) });
 });
 
 router.post('/start', authMiddleware, (req, res) => {

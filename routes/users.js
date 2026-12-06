@@ -5,6 +5,7 @@ const { upload } = require('../middleware/upload');
 const { getPublicUser, hydratePost, createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncUserToPg } = require('../utils/pgSync');
+const { rankUsersForExplore, rankPostsForUser, ingestTelemetryBatch } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -29,8 +30,13 @@ router.get('/search', authMiddleware, (req, res) => {
     LIMIT 20
   `).all(like, like, like);
 
-  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
-  res.json({ users, posts });
+  const posts = rankPostsForUser(req.userId, rawPosts.map((p) => hydratePost(p, req.userId))).posts;
+  ingestTelemetryBatch(
+    req.userId,
+    [{ event_type: 'search', entity_type: 'search', entity_id: q, metadata: { query: q } }],
+    req.app.get('io')
+  );
+  res.json({ users: rankUsersForExplore(req.userId, users), posts });
 });
 
 router.get('/suggestions', authMiddleware, (req, res) => {
@@ -46,10 +52,13 @@ router.get('/suggestions', authMiddleware, (req, res) => {
     db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
   );
 
-  const result = users.map((u) => ({
-    ...u,
-    isFollowing: followingSet.has(u.id)
-  }));
+  const result = rankUsersForExplore(
+    req.userId,
+    users.map((u) => ({
+      ...u,
+      isFollowing: followingSet.has(u.id)
+    }))
+  );
 
   res.json({ users: result });
 });

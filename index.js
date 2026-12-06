@@ -34,6 +34,7 @@ const liveRoutes = require('./routes/live');
 const analyticsRoutes = require('./routes/analytics');
 const phase2Routes = require('./routes/phase2');
 const phase3Routes = require('./routes/phase3');
+const mlRoutes = require('./routes/ml');
 
 const app = express();
 app.disable('x-powered-by');
@@ -120,6 +121,7 @@ app.use('/api/live', liveRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/phase2', phase2Routes);
 app.use('/api/phase3', phase3Routes);
+app.use('/api/ml', mlRoutes);
 
 app.get('/', (req, res) => {
   res.json({

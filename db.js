@@ -430,6 +430,52 @@ db.exec(`
     used INTEGER DEFAULT 0,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS user_telemetry_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT DEFAULT '',
+    dwell_ms INTEGER DEFAULT 0,
+    watch_pct REAL DEFAULT 0,
+    scroll_velocity REAL DEFAULT 0,
+    mood_context TEXT DEFAULT '',
+    metadata_json TEXT DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_telemetry_user_time ON user_telemetry_events(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_telemetry_entity ON user_telemetry_events(entity_type, entity_id);
+
+  CREATE TABLE IF NOT EXISTS user_ml_profiles (
+    user_id TEXT PRIMARY KEY,
+    topic_weights_json TEXT DEFAULT '{}',
+    creator_weights_json TEXT DEFAULT '{}',
+    mood_scores_json TEXT DEFAULT '{"chill":1,"hyped":1,"funny":1,"deep":1,"focus":1,"inspire":1}',
+    suppressed_topics_json TEXT DEFAULT '{}',
+    active_mood TEXT DEFAULT 'auto',
+    inferred_mood TEXT DEFAULT 'chill',
+    dopamine_mode TEXT DEFAULT 'balanced',
+    avg_dwell_ms REAL DEFAULT 0,
+    avg_scroll_velocity REAL DEFAULT 0,
+    skip_rate REAL DEFAULT 0,
+    total_signals INTEGER DEFAULT 0,
+    personalization_enabled INTEGER DEFAULT 1,
+    last_learned_at INTEGER DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS post_ml_metadata (
+    post_id TEXT PRIMARY KEY,
+    topics_json TEXT DEFAULT '["general"]',
+    mood TEXT DEFAULT 'chill',
+    energy_score REAL DEFAULT 0.5,
+    computed_at INTEGER NOT NULL,
+    FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+  );
 `);
 
 // Normalize existing rows so videos -> 'vibe' and text-only non-shared -> 'fragment'

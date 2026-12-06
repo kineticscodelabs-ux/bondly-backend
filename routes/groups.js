@@ -2,6 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
+const { rankGroupsForUser } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -13,7 +14,11 @@ router.get('/', authMiddleware, (req, res) => {
     FROM groups g
     ORDER BY g.created_at DESC
   `).all(req.userId);
-  res.json({ groups: groups.map((g) => ({ ...g, isMember: !!g.isMember })) });
+  const ranked = rankGroupsForUser(
+    req.userId,
+    groups.map((g) => ({ ...g, isMember: !!g.isMember }))
+  );
+  res.json({ groups: ranked });
 });
 
 router.post('/', authMiddleware, (req, res) => {

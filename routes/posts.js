@@ -7,6 +7,7 @@ const { hydratePost, createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncPostToPg, deletePostFromPg } = require('../utils/pgSync');
 const { analyzeTextSafety } = require('./ai');
+const { rankPostsForUser, ingestTelemetryBatch } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -73,7 +74,30 @@ router.get('/feed', authMiddleware, (req, res) => {
     });
   }
 
-  res.json({ posts });
+  if (sort === 'for_you' || sort === 'smart') {
+    const ranked = rankPostsForUser(req.userId, posts, { mood: req.query.mood });
+    return res.json({
+      posts: ranked.posts,
+      ml: {
+        effectiveMood: ranked.effectiveMood,
+        dopamineMode: ranked.dopamineMode,
+        doomScrollActive: ranked.doomScrollActive
+      }
+    });
+  }
+
+  const enriched = rankPostsForUser(req.userId, posts, { mood: req.query.mood });
+  const metaMap = new Map(enriched.posts.map((p) => [p.id, p.mlMeta]));
+  posts = posts.map((p) => ({ ...p, mlMeta: metaMap.get(p.id) }));
+
+  res.json({
+    posts,
+    ml: {
+      effectiveMood: enriched.effectiveMood,
+      dopamineMode: enriched.dopamineMode,
+      doomScrollActive: enriched.doomScrollActive
+    }
+  });
 });
 
 router.get('/explore', authMiddleware, (req, res) => {
@@ -93,7 +117,8 @@ router.get('/explore', authMiddleware, (req, res) => {
   const posts = rawPosts
     .filter((p) => !blockedSet.has(p.user_id))
     .map((p) => hydratePost(p, req.userId));
-  res.json({ posts });
+  const ranked = rankPostsForUser(req.userId, posts, { mood: req.query.mood });
+  res.json({ posts: ranked.posts, ml: { effectiveMood: ranked.effectiveMood } });
 });
 
 router.post(
@@ -250,6 +275,11 @@ router.post('/:id/react', authMiddleware, (req, res) => {
     });
   }
 
+  ingestTelemetryBatch(
+    req.userId,
+    [{ event_type: 'reaction', entity_type: post.category || 'post', entity_id: post.id, metadata: { reactionType: type } }],
+    req.app.get('io')
+  );
   const updated = hydratePost(post, req.userId);
   res.json({ post: updated });
 });
@@ -313,6 +343,11 @@ router.post('/:id/comments', authMiddleware, (req, res) => {
     });
   }
 
+  ingestTelemetryBatch(
+    req.userId,
+    [{ event_type: 'comment', entity_type: post.category || 'post', entity_id: post.id }],
+    req.app.get('io')
+  );
   const updated = hydratePost(post, req.userId);
   res.status(201).json({ post: updated });
 });
@@ -327,6 +362,11 @@ router.delete('/:postId/comments/:commentId', authMiddleware, (req, res) => {
   }
 
   db.prepare('DELETE FROM comments WHERE id = ? OR parent_id = ?').run(comment.id, comment.id);
+  ingestTelemetryBatch(
+    req.userId,
+    [{ event_type: 'reaction', entity_type: post.category || 'post', entity_id: post.id, metadata: { reactionType: type } }],
+    req.app.get('io')
+  );
   const updated = hydratePost(post, req.userId);
   res.json({ post: updated });
 });
@@ -375,6 +415,11 @@ router.post('/:id/share', authMiddleware, (req, res) => {
     message: `${actor.name} shared your post`
   });
 
+  ingestTelemetryBatch(
+    req.userId,
+    [{ event_type: 'share', entity_type: orig.category || 'post', entity_id: orig.id }],
+    req.app.get('io')
+  );
   const rawShared = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
   syncPostToPg(rawShared);
   const sharedPost = hydratePost(rawShared, req.userId);

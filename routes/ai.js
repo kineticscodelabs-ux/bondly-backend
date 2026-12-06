@@ -1,5 +1,6 @@
 const express = require('express');
 const { authMiddleware } = require('../middleware/auth');
+const { getSmartRepliesForUser } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -86,22 +87,10 @@ router.post('/smart-replies', authMiddleware, async (req, res) => {
     if (replies.length > 0) return res.json({ replies, source: 'gemini' });
   }
 
-  const lower = lastMessage.toLowerCase();
-  if (lower.includes('?')) {
-    return res.json({
-      replies: ['Yes, definitely! 👍', 'Let me check and tell you.', 'Good question — what do you think?'],
-      source: 'copilot'
-    });
-  }
-  if (lower.includes('hi') || lower.includes('hello') || lower.includes('hey')) {
-    return res.json({
-      replies: ['Hey! How are you? 👋', 'Great to hear from you!', 'What’s up?'],
-      source: 'copilot'
-    });
-  }
+  const replies = getSmartRepliesForUser(req.userId, lastMessage, req.body.peerId);
   res.json({
-    replies: ['Love that! 🔥', 'Totally agree with you.', 'Let’s hop on a quick call! 📞'],
-    source: 'copilot'
+    replies,
+    source: 'ml-mood-copilot'
   });
 });
 
