@@ -58,15 +58,51 @@ router.get('/creator', authMiddleware, (req, res) => {
   });
 });
 
-router.get('/ice-servers', authMiddleware, (req, res) => {
-  const iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+router.get('/ice-servers', authMiddleware, async (req, res) => {
+  const iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' }
+  ];
+
   if (process.env.TURN_URL && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
     iceServers.push({
       urls: process.env.TURN_URL,
       username: process.env.TURN_USERNAME,
       credential: process.env.TURN_CREDENTIAL
     });
+  } else if (process.env.METERED_APP_NAME && process.env.METERED_API_KEY) {
+    try {
+      const resp = await fetch(
+        `https://${encodeURIComponent(process.env.METERED_APP_NAME)}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(process.env.METERED_API_KEY)}`,
+        { signal: AbortSignal.timeout(3500) }
+      );
+      if (resp.ok) {
+        const list = await resp.json();
+        if (Array.isArray(list)) iceServers.push(...list);
+      }
+    } catch {}
+  } else {
+    // Public OpenRelay TURN fallback for mobile 4G/5G symmetric NAT traversal
+    iceServers.push(
+      {
+        urls: 'turn:openrelay.metered.ca:80',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      },
+      {
+        urls: 'turns:openrelay.metered.ca:443?transport=tcp',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      }
+    );
   }
+
   res.json({ iceServers });
 });
 
