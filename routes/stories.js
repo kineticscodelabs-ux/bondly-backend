@@ -5,6 +5,7 @@ const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
 const { createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
+const { deleteStoryFromPg } = require('../utils/pgSync');
 
 const router = express.Router();
 
@@ -53,6 +54,7 @@ router.get('/', authMiddleware, (req, res) => {
       countdown_at: s.countdown_at || null,
       link_url: s.link_url || '',
       music: s.music_json ? (() => { try { return JSON.parse(s.music_json); } catch { return null; } })() : null,
+      layout: s.layout_json ? (() => { try { return JSON.parse(s.layout_json); } catch { return null; } })() : null,
       created_at: s.created_at,
       expires_at: s.expires_at,
       reactions,
@@ -107,11 +109,14 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
     const musicJson = req.body.music
       ? (typeof req.body.music === 'string' ? req.body.music : JSON.stringify(req.body.music))
       : '';
+    const layoutJson = req.body.layout
+      ? (typeof req.body.layout === 'string' ? req.body.layout : JSON.stringify(req.body.layout))
+      : '';
 
     db.prepare(`
-      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, audience, sticker_poll_q, sticker_poll_opts, sticker_poll_votes, countdown_label, countdown_at, link_url, music_json, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)
-    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, musicJson, now, expiresAt);
+      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, audience, sticker_poll_q, sticker_poll_opts, sticker_poll_votes, countdown_label, countdown_at, link_url, music_json, layout_json, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, musicJson, layoutJson, now, expiresAt);
 
     req.app.get('io')?.emit('story:new', { id, userId: req.userId });
     res.status(201).json({ id });
@@ -127,6 +132,7 @@ router.delete('/:id', authMiddleware, (req, res) => {
   if (story.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
 
   db.prepare('DELETE FROM stories WHERE id = ?').run(story.id);
+  deleteStoryFromPg(story.id);
   res.json({ deletedId: story.id });
 });
 

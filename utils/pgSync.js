@@ -446,7 +446,14 @@ async function syncBaileysAuthToPg(authDir) {
   try {
     const files = fs.readdirSync(authDir).filter((f) => f.endsWith('.json'));
     for (const file of files) {
-      const content = fs.readFileSync(path.join(authDir, file), 'utf8');
+      const fullPath = path.join(authDir, file);
+      if (!fs.existsSync(fullPath)) continue;
+      let content = '';
+      try {
+        content = fs.readFileSync(fullPath, 'utf8');
+      } catch {
+        continue;
+      }
       await p.query(
         `INSERT INTO bondly_baileys_auth (filename, content, updated_at)
          VALUES ($1, $2, $3)
@@ -763,12 +770,25 @@ async function clearChatInPg(userId, peerId) {
   } catch {}
 }
 
+async function deleteStoryFromPg(storyId) {
+  const p = getSqlPool();
+  if (!p || !storyId) return;
+  try {
+    await p.query('DELETE FROM bondly_story_replies WHERE story_id = $1', [storyId]);
+    await p.query('DELETE FROM bondly_story_reactions WHERE story_id = $1', [storyId]);
+    await p.query('DELETE FROM bondly_stories WHERE id = $1', [storyId]);
+  } catch (err) {
+    console.error('[Neon/PG] deleteStory error:', err.message);
+  }
+}
+
 module.exports = {
   getSqlPool,
   initCloudSql,
   syncUserToPg,
   syncPostToPg,
   deletePostFromPg,
+  deleteStoryFromPg,
   deleteMessageFromPg,
   syncMessageToPg,
   clearChatInPg,
