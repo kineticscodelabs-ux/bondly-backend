@@ -497,7 +497,9 @@ for (const col of [
   'ALTER TABLE user_ml_profiles ADD COLUMN model_version INTEGER DEFAULT 1',
   'ALTER TABLE posts ADD COLUMN boost_factor REAL DEFAULT 1.0',
   'ALTER TABLE posts ADD COLUMN is_pinned INTEGER DEFAULT 0',
-  'ALTER TABLE posts ADD COLUMN pin_order INTEGER DEFAULT 0'
+  'ALTER TABLE posts ADD COLUMN pin_order INTEGER DEFAULT 0',
+  "ALTER TABLE posts ADD COLUMN music_json TEXT DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN music_json TEXT DEFAULT ''"
 ]) {
   try { db.exec(col); } catch {}
 }

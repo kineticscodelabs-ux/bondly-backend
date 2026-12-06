@@ -189,6 +189,9 @@ router.post(
       const isTrial = req.body.isTrial === 'true' || req.body.isTrial === true ? 1 : 0;
       const feeling = (req.body.feeling || '').trim();
       const locationTag = (req.body.locationTag || '').trim();
+      const musicJson = req.body.music
+        ? (typeof req.body.music === 'string' ? req.body.music : JSON.stringify(req.body.music))
+        : '';
 
       let collabUserId = null;
       if (req.body.collabUsername) {
@@ -200,14 +203,14 @@ router.post(
       const id = uuidv4();
       const now = Date.now();
       db.prepare(`
-        INSERT INTO posts (id, user_id, content, media_url, media_type, media_urls, category, is_trial, feeling, location_tag, poll_question, poll_options, poll_votes, scheduled_at, collab_user_id, ama_question, shared_post_id, shares_count, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, NULL, 0, ?, ?)
+        INSERT INTO posts (id, user_id, content, media_url, media_type, media_urls, category, is_trial, feeling, location_tag, poll_question, poll_options, poll_votes, scheduled_at, collab_user_id, ama_question, music_json, shared_post_id, shares_count, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, NULL, 0, ?, ?)
       `).run(
         id, req.userId, content, mediaUrl, mediaType,
         mediaUrls.length ? JSON.stringify(mediaUrls) : '',
         category, isTrial, feeling, locationTag,
         pollQuestion, pollOptions.length ? JSON.stringify(pollOptions) : '',
-        scheduledAt, collabUserId, amaQuestion, now, now
+        scheduledAt, collabUserId, amaQuestion, musicJson, now, now
       );
 
       const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);

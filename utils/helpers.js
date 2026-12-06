@@ -172,6 +172,7 @@ function hydratePost(post, currentUserId) {
     media_urls: post.media_urls ? JSON.parse(post.media_urls) : [],
     poll_options: post.poll_options ? JSON.parse(post.poll_options) : [],
     poll_votes: post.poll_votes ? JSON.parse(post.poll_votes) : {},
+    music: post.music_json ? (() => { try { return JSON.parse(post.music_json); } catch { return null; } })() : null,
     author,
     collabAuthor,
     reactions,

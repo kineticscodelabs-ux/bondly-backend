@@ -47,6 +47,7 @@ router.get('/', authMiddleware, (req, res) => {
       countdown_label: s.countdown_label || '',
       countdown_at: s.countdown_at || null,
       link_url: s.link_url || '',
+      music: s.music_json ? (() => { try { return JSON.parse(s.music_json); } catch { return null; } })() : null,
       created_at: s.created_at,
       expires_at: s.expires_at,
       reactions,
@@ -98,11 +99,14 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
     const countdownLabel = (req.body.countdownLabel || '').trim();
     const countdownAt = req.body.countdownAt ? Number(req.body.countdownAt) : null;
     const linkUrl = (req.body.linkUrl || '').trim();
+    const musicJson = req.body.music
+      ? (typeof req.body.music === 'string' ? req.body.music : JSON.stringify(req.body.music))
+      : '';
 
     db.prepare(`
-      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, audience, sticker_poll_q, sticker_poll_opts, sticker_poll_votes, countdown_label, countdown_at, link_url, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?)
-    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, now, expiresAt);
+      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, audience, sticker_poll_q, sticker_poll_opts, sticker_poll_votes, countdown_label, countdown_at, link_url, music_json, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)
+    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, musicJson, now, expiresAt);
 
     res.status(201).json({ id });
   } catch (err) {
