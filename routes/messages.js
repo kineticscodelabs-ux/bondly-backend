@@ -105,7 +105,10 @@ router.post('/:userId', authMiddleware, upload.single('media'), async (req, res)
       const uploaded = await uploadMediaFile(req.file);
       mediaUrl = uploaded.url;
       mediaType = uploaded.mediaType;
-    } else if (req.body.mediaUrl && /^https?:\/\//i.test(String(req.body.mediaUrl).trim())) {
+    } else if (
+      req.body.mediaUrl &&
+      /^(\/api\/phase3\/telegram-file\/[A-Za-z0-9_-]+|https?:\/\/)/i.test(String(req.body.mediaUrl).trim())
+    ) {
       mediaUrl = String(req.body.mediaUrl).trim();
       mediaType = req.body.mediaType || 'image';
     }

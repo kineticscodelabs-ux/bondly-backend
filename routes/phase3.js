@@ -351,6 +351,238 @@ router.get('/gifs', authMiddleware, async (req, res) => {
   res.json({ gifs: filtered.length ? filtered : CURATED_GIFS });
 });
 
+// 11b. GIPHY Stickers Search & Trending (Transparent Animated & 3D Stickers, zero-risk)
+const stickerCache = new Map();
+const CURATED_STICKERS = [
+  { id: 'stk1', title: 'Happy Heart', url: 'https://media.giphy.com/media/LpDmM2wSt6Hm5fKJVa/giphy.webp', tags: 'love heart happy' },
+  { id: 'stk2', title: 'Fire Emoji', url: 'https://media.giphy.com/media/3o7abB06u9bNzA8lu8/giphy.gif', tags: 'fire lit hot' },
+  { id: 'stk3', title: 'Thumbs Up 3D', url: 'https://media.giphy.com/media/111ebonMs90YLu/giphy.gif', tags: 'ok good thumbs up' },
+  { id: 'stk4', title: 'Laughing', url: 'https://media.giphy.com/media/ZqlvCTNHpqrio/giphy.gif', tags: 'lol haha funny' },
+  { id: 'stk5', title: 'Sparkles Star', url: 'https://media.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.gif', tags: 'party dance celebrate' },
+  { id: 'stk6', title: 'Mind Blown', url: 'https://media.giphy.com/media/xT0xeJpnrWC4XWblEk/giphy.gif', tags: 'wow amazed' }
+];
+
+router.get('/stickers', authMiddleware, async (req, res) => {
+  const q = (req.query.q || '').trim().toLowerCase();
+  const giphyKey = process.env.GIPHY_API_KEY;
+
+  if (giphyKey) {
+    const cacheKey = q || '__trending__';
+    const cached = stickerCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ stickers: cached.data, cached: true });
+    }
+
+    try {
+      const endpoint = q
+        ? `https://api.giphy.com/v1/stickers/search?api_key=${encodeURIComponent(giphyKey)}&q=${encodeURIComponent(q)}&limit=24&rating=pg-13`
+        : `https://api.giphy.com/v1/stickers/trending?api_key=${encodeURIComponent(giphyKey)}&limit=24&rating=pg-13`;
+
+      const resp = await fetch(endpoint);
+      if (resp.ok) {
+        const json = await resp.json();
+        const items = (json.data || [])
+          .map((item) => ({
+            id: item.id,
+            title: item.title || 'Sticker',
+            url:
+              item.images?.fixed_height_small?.webp ||
+              item.images?.fixed_height?.webp ||
+              item.images?.fixed_height?.url ||
+              item.images?.original?.url,
+            mediaType: 'image',
+            tags: q
+          }))
+          .filter((s) => Boolean(s.url));
+
+        if (items.length > 0) {
+          stickerCache.set(cacheKey, { data: items, expiresAt: Date.now() + 10 * 60 * 1000 });
+          if (stickerCache.size > 100) {
+            const firstKey = stickerCache.keys().next().value;
+            stickerCache.delete(firstKey);
+          }
+          return res.json({ stickers: items, cached: false });
+        }
+      }
+    } catch {}
+  }
+
+  const filtered = q
+    ? CURATED_STICKERS.filter((s) => s.title.toLowerCase().includes(q) || s.tags.includes(q))
+    : CURATED_STICKERS;
+  res.json({ stickers: filtered.length ? filtered : CURATED_STICKERS });
+});
+
+// 11c. Pre-loaded Telegram 3D & Animated Sticker Packs (Official Bot API + Server Cache)
+const TELEGRAM_PRELOADED_PACKS = [
+  'HotCherry',
+  'UtyaDuck',
+  'AnimatedEmojies',
+  'Animals',
+  'Cat',
+  'Pusheen',
+  'MochiPeachCat',
+  'BongoCat',
+  'Paimon',
+  'Pepe',
+  'Doge',
+  'SpongeBob',
+  'LoveIs',
+  'CuteCat',
+  'Meme'
+];
+
+const telegramPackCache = new Map();
+const telegramCatalogCache = { data: null, expiresAt: 0 };
+const telegramFilePathCache = new Map();
+
+function normalizeTelegramSticker(s) {
+  let fileId = null;
+  let format = 'webp';
+  let mediaType = 'image';
+
+  if (s.is_video && s.file_id) {
+    fileId = s.file_id;
+    format = 'webm';
+    mediaType = 'sticker_video';
+  } else if (!s.is_animated && s.file_id) {
+    fileId = s.file_id;
+    format = 'webp';
+    mediaType = 'image';
+  } else if (s.thumbnail?.file_id) {
+    fileId = s.thumbnail.file_id;
+    format = 'webp';
+    mediaType = 'image';
+  }
+
+  if (!fileId) return null;
+  return {
+    id: s.file_unique_id || fileId,
+    emoji: s.emoji || '✨',
+    format,
+    mediaType,
+    url: `/api/phase3/telegram-file/${encodeURIComponent(fileId)}`
+  };
+}
+
+async function fetchTelegramPack(packName, botToken) {
+  const cleanName = String(packName || '').trim().replace(/^https?:\/\/t\.me\/addstickers\//i, '').replace(/[^A-Za-z0-9_]/g, '');
+  if (!cleanName) return null;
+
+  const cached = telegramPackCache.get(cleanName);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const resp = await fetch(`https://api.telegram.org/bot${botToken}/getStickerSet?name=${encodeURIComponent(cleanName)}`);
+  if (!resp.ok) return null;
+  const json = await resp.json();
+  if (!json.ok || !json.result) return null;
+
+  const stickers = (json.result.stickers || [])
+    .map(normalizeTelegramSticker)
+    .filter(Boolean)
+    .slice(0, 60);
+
+  if (stickers.length === 0) return null;
+
+  const pack = {
+    name: json.result.name,
+    title: json.result.title || json.result.name,
+    stickerType: json.result.sticker_type || 'regular',
+    thumbnailUrl: stickers[0].url,
+    thumbnailMediaType: stickers[0].mediaType,
+    stickers
+  };
+
+  telegramPackCache.set(cleanName, { data: pack, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
+  return pack;
+}
+
+router.get('/telegram-stickers', authMiddleware, async (req, res) => {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+  if (!botToken) {
+    return res.json({ packs: [], configured: false });
+  }
+
+  if (telegramCatalogCache.data && telegramCatalogCache.expiresAt > Date.now()) {
+    return res.json({ packs: telegramCatalogCache.data, configured: true, cached: true });
+  }
+
+  const settled = await Promise.allSettled(
+    TELEGRAM_PRELOADED_PACKS.map((name) => fetchTelegramPack(name, botToken))
+  );
+  const packs = settled
+    .filter((r) => r.status === 'fulfilled' && r.value)
+    .map((r) => r.value);
+
+  if (packs.length > 0) {
+    telegramCatalogCache.data = packs;
+    telegramCatalogCache.expiresAt = Date.now() + 6 * 60 * 60 * 1000;
+  }
+
+  res.json({ packs, configured: true, cached: false });
+});
+
+router.get('/telegram-pack', authMiddleware, async (req, res) => {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+  if (!botToken) {
+    return res.status(503).json({ error: 'Telegram bot token not configured' });
+  }
+  const raw = (req.query.name || '').trim();
+  if (!raw) return res.status(400).json({ error: 'Pack name or t.me link required' });
+
+  try {
+    const pack = await fetchTelegramPack(raw, botToken);
+    if (!pack) return res.status(404).json({ error: 'Sticker pack not found or empty' });
+    res.json({ pack });
+  } catch {
+    res.status(500).json({ error: 'Failed to load Telegram sticker pack' });
+  }
+});
+
+router.get('/telegram-file/:fileId', async (req, res) => {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+  const fileId = String(req.params.fileId || '').trim();
+  if (!botToken || !/^[A-Za-z0-9_-]{10,200}$/.test(fileId)) {
+    return res.status(400).end();
+  }
+
+  try {
+    let filePath = telegramFilePathCache.get(fileId);
+    if (!filePath) {
+      const metaResp = await fetch(`https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`);
+      if (!metaResp.ok) return res.status(404).end();
+      const metaJson = await metaResp.json();
+      if (!metaJson.ok || !metaJson.result?.file_path) return res.status(404).end();
+      filePath = metaJson.result.file_path;
+      telegramFilePathCache.set(fileId, filePath);
+      if (telegramFilePathCache.size > 2000) {
+        const firstKey = telegramFilePathCache.keys().next().value;
+        telegramFilePathCache.delete(firstKey);
+      }
+    }
+
+    const fileResp = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`);
+    if (!fileResp.ok) return res.status(404).end();
+
+    const ext = filePath.split('.').pop()?.toLowerCase();
+    const contentType =
+      ext === 'webm' ? 'video/webm' :
+      ext === 'webp' ? 'image/webp' :
+      ext === 'png' ? 'image/png' :
+      ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' :
+      'application/octet-stream';
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    const buf = Buffer.from(await fileResp.arrayBuffer());
+    res.send(buf);
+  } catch {
+    res.status(502).end();
+  }
+});
+
 // 12. Story Emoji Slider Rating
 router.post('/stories/:id/slider', authMiddleware, (req, res) => {
   const value = Math.max(0, Math.min(100, Number(req.body.value) || 0));
