@@ -24,7 +24,22 @@ const MOOD_LEXICON = {
   inspire: ['grateful', 'proud', 'dream', 'journey', 'growth', 'create', 'kindness', 'real', 'hope', 'smile', '✨', '🌟', '🙌']
 };
 
+const AROUSAL_WORDS = ['breaking', 'shocking', 'insane', 'crazy', 'unpopular', 'debate', 'hot take', 'crazy', 'wtf', 'omg', 'secret', 'exposed', 'viral', '🔥', '🚨', '😱', '🤯', '💥'];
 const ALL_MOODS = ['chill', 'hyped', 'funny', 'deep', 'focus', 'inspire'];
+
+// Stage 4: In-memory Real-Time Session Vector (expires after 30 mins idle)
+// Map<userId, { topicWeights: {}, moodCounts: {}, recentActions: [], lastActive: number }>
+const sessionVectors = new Map();
+
+function getSessionVector(userId) {
+  const now = Date.now();
+  let sv = sessionVectors.get(userId);
+  if (!sv || now - sv.lastActive > 30 * 60 * 1000) {
+    sv = { topicWeights: {}, moodCounts: {}, recentActions: [], lastActive: now };
+    sessionVectors.set(userId, sv);
+  }
+  return sv;
+}
 
 function safeParseJson(str, fallback) {
   if (!str) return fallback;
@@ -37,7 +52,8 @@ function safeParseJson(str, fallback) {
 }
 
 function classifyContent(text = '', category = 'post') {
-  const lower = String(text || '').toLowerCase();
+  const raw = String(text || '');
+  const lower = raw.toLowerCase();
   const topicScores = {};
 
   for (const [topic, keywords] of Object.entries(TOPIC_LEXICON)) {
@@ -61,10 +77,10 @@ function classifyContent(text = '', category = 'post') {
     }
   }
 
-  // Category & punctuation priors
   if (category === 'vibe') moodHits.hyped += 0.6;
   if (category === 'fragment') moodHits.deep += 0.5;
-  if ((lower.match(/!/g) || []).length >= 2) moodHits.hyped += 0.8;
+  const exclCount = (lower.match(/!/g) || []).length;
+  if (exclCount >= 2) moodHits.hyped += 0.8;
   if (lower.includes('?')) moodHits.deep += 0.3;
 
   let bestMood = category === 'vibe' ? 'hyped' : category === 'fragment' ? 'deep' : 'chill';
@@ -76,35 +92,56 @@ function classifyContent(text = '', category = 'post') {
     }
   }
 
-  const exclCount = (lower.match(/!/g) || []).length;
   let energyScore = 0.45;
   if (bestMood === 'hyped' || bestMood === 'funny') energyScore += 0.3;
   if (bestMood === 'chill' || bestMood === 'deep') energyScore -= 0.15;
   if (category === 'vibe') energyScore += 0.15;
   energyScore = Math.max(0.1, Math.min(0.98, Number((energyScore + Math.min(0.15, exclCount * 0.04)).toFixed(2))));
 
-  return { topics, mood: bestMood, energyScore };
+  // High-Arousal score (emotion/debate/shock)
+  let arousalHits = 0;
+  for (const w of AROUSAL_WORDS) {
+    if (lower.includes(w)) arousalHits += 1;
+  }
+  const capsCount = (raw.match(/[A-Z]{3,}/g) || []).length;
+  let arousalScore = 0.25 + arousalHits * 0.16 + Math.min(0.2, exclCount * 0.06) + Math.min(0.18, capsCount * 0.06);
+  if (bestMood === 'funny' || bestMood === 'hyped') arousalScore += 0.12;
+  arousalScore = Math.max(0.1, Math.min(0.98, Number(arousalScore.toFixed(2))));
+
+  const pace = energyScore >= 0.68 ? 'fast' : energyScore <= 0.38 ? 'calm' : 'medium';
+
+  return { topics, mood: bestMood, energyScore, arousalScore, pace };
 }
 
 function getOrCreatePostMeta(post) {
-  if (!post || !post.id) return { topics: ['general'], mood: 'chill', energyScore: 0.5 };
+  if (!post || !post.id) {
+    return { topics: ['general'], mood: 'chill', energyScore: 0.5, arousalScore: 0.3, pace: 'medium' };
+  }
   const existing = db.prepare('SELECT * FROM post_ml_metadata WHERE post_id = ?').get(post.id);
-  if (existing) {
+  if (existing && existing.arousal_score !== undefined && existing.pace) {
     return {
       topics: safeParseJson(existing.topics_json, ['general']),
       mood: existing.mood || 'chill',
-      energyScore: Number(existing.energy_score || 0.5)
+      energyScore: Number(existing.energy_score || 0.5),
+      arousalScore: Number(existing.arousal_score || 0.4),
+      pace: existing.pace || 'medium'
     };
   }
   const computed = classifyContent(post.content || '', post.category || 'post');
   try {
     db.prepare(`
-      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, computed_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(post.id, JSON.stringify(computed.topics), computed.mood, computed.energyScore, Date.now());
-  } catch {
-    // Ignore if post doesn't exist in posts table yet
-  }
+      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, computed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      post.id,
+      JSON.stringify(computed.topics),
+      computed.mood,
+      computed.energyScore,
+      computed.arousalScore,
+      computed.pace,
+      Date.now()
+    );
+  } catch {}
   return computed;
 }
 
@@ -113,14 +150,13 @@ function getTimeOfDayMoodPrior() {
   if (hour >= 5 && hour < 11) return 'focus';
   if (hour >= 11 && hour < 17) return 'inspire';
   if (hour >= 17 && hour < 21) return 'hyped';
-  return 'chill'; // 21..4 late night
+  return 'chill';
 }
 
 function getOrCreateUserMlProfile(userId) {
   let row = db.prepare('SELECT * FROM user_ml_profiles WHERE user_id = ?').get(userId);
   const now = Date.now();
   if (!row) {
-    // Bootstrap soft priors from user bio & followed creators' posts
     const user = db.prepare('SELECT bio FROM users WHERE id = ?').get(userId);
     const bioClass = classifyContent(user?.bio || '', 'post');
     const initialTopics = {};
@@ -138,14 +174,7 @@ function getOrCreateUserMlProfile(userId) {
         avg_dwell_ms, avg_scroll_velocity, skip_rate, total_signals,
         personalization_enabled, last_learned_at, updated_at
       ) VALUES (?, ?, '{}', ?, '{}', 'auto', ?, 'balanced', 0, 0, 0, 0, 1, ?, ?)
-    `).run(
-      userId,
-      JSON.stringify(initialTopics),
-      JSON.stringify(defaultMoodScores),
-      priorMood,
-      now,
-      now
-    );
+    `).run(userId, JSON.stringify(initialTopics), JSON.stringify(defaultMoodScores), priorMood, now, now);
     row = db.prepare('SELECT * FROM user_ml_profiles WHERE user_id = ?').get(userId);
   }
 
@@ -179,43 +208,59 @@ function applyDecay(weightMap, decayFactor) {
   return next;
 }
 
+// Engagement Depth & Hesitation / Micro-Interaction Signal Weights
 function getSignalDelta(evt) {
   const type = evt.event_type;
   const dwellMs = Number(evt.dwell_ms || 0);
   const watchPct = Number(evt.watch_pct || 0);
 
   switch (type) {
+    case 'dm_share':
+      return 5.5;
     case 'vibe_replay':
-      return 4.5;
+      return 5.0;
     case 'share':
-      return 4.0;
+      return 4.5;
     case 'save':
-      return 3.5;
+      return 4.0;
     case 'comment':
-      return 3.2;
+      return 3.6;
+    case 'video_unmute':
+      return 2.4;
+    case 'screenshot_attempt':
+      return 2.2;
+    case 'image_zoom':
+      return 1.9;
+    case 'caption_expand':
+      return 1.7;
     case 'reaction':
-      return 2.5;
+      return 1.8; // Normal like/reaction is lower than deep engagement (watch/dm_share/comment)
     case 'vibe_watch':
-      if (watchPct >= 80) return 3.2;
-      if (watchPct >= 45) return 1.6;
-      if (watchPct < 15 && dwellMs > 0 && dwellMs < 2000) return -1.1;
+      if (watchPct >= 80) return 4.0;
+      if (watchPct >= 45) return 1.8;
+      if (watchPct < 15 && dwellMs > 0 && dwellMs < 1500) return -1.8;
       return 0.5;
     case 'dwell':
-      if (dwellMs >= 8000) return 2.4;
-      if (dwellMs >= 3500) return 1.4;
-      if (dwellMs > 0 && dwellMs < 1300) return -0.9;
+      if (dwellMs >= 8000) return 2.8;
+      if (dwellMs >= 3500) return 1.5;
+      if (dwellMs > 0 && dwellMs < 1000) return -2.0; // Fast swipe (<1s)
+      if (dwellMs > 0 && dwellMs < 1300) return -1.0;
       return 0.3;
+    case 'fast_swipe':
+      return -2.2;
+    case 'comment_hesitation':
+      return -1.4; // Typed & deleted without posting
     case 'skip':
-      return -1.2;
+      return -1.3;
     case 'not_interested':
-      return -5.5;
+      return -6.0;
     case 'search':
-      return 2.0;
+      return 2.2;
     case 'profile_visit':
-      return 1.2;
+      return 1.5;
     case 'group_join':
     case 'room_join':
-      return 2.6;
+      return 2.8;
     default:
       return 0.2;
   }
@@ -231,13 +276,16 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
   const hoursSinceLast = Math.max(0, (now - profile.lastLearnedAt) / 3600000);
   const decay = Math.pow(0.985, Math.min(72, hoursSinceLast));
 
-  let topicWeights = applyDecay(profile.topicWeights, decay);
-  let creatorWeights = applyDecay(profile.creatorWeights, decay);
-  let suppressedTopics = applyDecay(profile.suppressedTopics, Math.pow(0.96, Math.min(72, hoursSinceLast)));
+  const topicWeights = applyDecay(profile.topicWeights, decay);
+  const creatorWeights = applyDecay(profile.creatorWeights, decay);
+  const suppressedTopics = applyDecay(profile.suppressedTopics, Math.pow(0.96, Math.min(72, hoursSinceLast)));
   const moodScores = { ...profile.moodScores };
   for (const m of ALL_MOODS) {
     moodScores[m] = Math.max(0.2, Number(((moodScores[m] || 1) * Math.pow(0.97, Math.min(24, hoursSinceLast))).toFixed(4)));
   }
+
+  const sv = getSessionVector(userId);
+  sv.lastActive = now;
 
   const insertEvt = db.prepare(`
     INSERT INTO user_telemetry_events (
@@ -285,10 +333,10 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
       velSum += scrollVelocity;
       velCount += 1;
     }
-    if (eventType === 'skip' || (eventType === 'dwell' && dwellMs > 0 && dwellMs < 1300)) {
+    if (eventType === 'skip' || eventType === 'fast_swipe' || (eventType === 'dwell' && dwellMs > 0 && dwellMs < 1300)) {
       skipCount += 1;
       viewLikeCount += 1;
-    } else if (['dwell', 'vibe_watch', 'reaction', 'comment', 'share', 'vibe_replay'].includes(eventType)) {
+    } else if (['dwell', 'vibe_watch', 'reaction', 'comment', 'share', 'dm_share', 'vibe_replay'].includes(eventType)) {
       viewLikeCount += 1;
     }
 
@@ -318,27 +366,32 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
     for (const t of topics) {
       if (!t || t === 'general') continue;
       if (eventType === 'not_interested') {
-        suppressedTopics[t] = Number(((suppressedTopics[t] || 0) + 3.0).toFixed(3));
-        topicWeights[t] = Number(((topicWeights[t] || 0) - 2.5).toFixed(3));
+        suppressedTopics[t] = Number(((suppressedTopics[t] || 0) + 3.5).toFixed(3));
+        topicWeights[t] = Number(((topicWeights[t] || 0) - 3.0).toFixed(3));
+        sv.topicWeights[t] = (sv.topicWeights[t] || 0) - 3.0;
       } else {
-        topicWeights[t] = Number(Math.max(-5, Math.min(35, (topicWeights[t] || 0) + delta)).toFixed(3));
+        topicWeights[t] = Number(Math.max(-5, Math.min(40, (topicWeights[t] || 0) + delta)).toFixed(3));
+        sv.topicWeights[t] = Number(Math.max(-5, Math.min(20, (sv.topicWeights[t] || 0) + delta * 1.15)).toFixed(3));
       }
     }
 
     if (creatorId && creatorId !== userId) {
-      const cDelta = eventType === 'not_interested' ? -4.0 : delta * 0.7;
-      creatorWeights[creatorId] = Number(Math.max(-10, Math.min(35, (creatorWeights[creatorId] || 0) + cDelta)).toFixed(3));
+      const cDelta = eventType === 'not_interested' ? -4.5 : delta * 0.75;
+      creatorWeights[creatorId] = Number(Math.max(-10, Math.min(40, (creatorWeights[creatorId] || 0) + cDelta)).toFixed(3));
     }
 
     if (postMood && ALL_MOODS.includes(postMood) && delta > 0) {
-      moodScores[postMood] = Number(Math.min(30, (moodScores[postMood] || 1) + delta * 0.45).toFixed(3));
+      moodScores[postMood] = Number(Math.min(35, (moodScores[postMood] || 1) + delta * 0.45).toFixed(3));
+      sv.moodCounts[postMood] = (sv.moodCounts[postMood] || 0) + 1;
     }
     if (moodContext && ALL_MOODS.includes(moodContext)) {
-      moodScores[moodContext] = Number(Math.min(30, (moodScores[moodContext] || 1) + 0.35).toFixed(3));
+      moodScores[moodContext] = Number(Math.min(35, (moodScores[moodContext] || 1) + 0.35).toFixed(3));
     }
+
+    sv.recentActions.push({ eventType, entityId, topics, postMood, ts: now });
+    if (sv.recentActions.length > 15) sv.recentActions.shift();
   }
 
-  // Rolling averages
   const nextAvgDwell = dwellCount > 0
     ? Math.round(profile.avgDwellMs * 0.7 + (dwellSum / dwellCount) * 0.3)
     : profile.avgDwellMs;
@@ -348,10 +401,13 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
   const batchSkipRate = viewLikeCount > 0 ? skipCount / viewLikeCount : profile.skipRate;
   const nextSkipRate = Number((profile.skipRate * 0.7 + batchSkipRate * 0.3).toFixed(3));
 
-  // Real-time mood inference combining time prior + moodScores + scroll velocity
   const timePrior = getTimeOfDayMoodPrior();
   const moodCandidates = { ...moodScores };
   moodCandidates[timePrior] = (moodCandidates[timePrior] || 1) + 0.7;
+  // Blend session mood strongly for real-time mood shift
+  for (const [sm, cnt] of Object.entries(sv.moodCounts)) {
+    moodCandidates[sm] = (moodCandidates[sm] || 1) + cnt * 0.9;
+  }
   if (nextAvgVel > 1600 || nextSkipRate > 0.55) {
     moodCandidates.funny = (moodCandidates.funny || 1) + 1.1;
     moodCandidates.hyped = (moodCandidates.hyped || 1) + 0.8;
@@ -413,6 +469,13 @@ function formatProfileSummary(profile) {
     .slice(0, 6)
     .map(([topic, weight]) => ({ topic, weight: Number(weight.toFixed(2)) }));
 
+  const sv = getSessionVector(profile.userId);
+  const sessionTopics = Object.entries(sv.topicWeights || {})
+    .filter(([, w]) => w > 0.2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([topic, weight]) => ({ topic, weight: Number(weight.toFixed(2)) }));
+
   const effectiveMood = profile.activeMood !== 'auto' ? profile.activeMood : profile.inferredMood;
   const doomScrollDetected = profile.skipRate > 0.55 || profile.avgScrollVelocity > 1700;
 
@@ -423,6 +486,7 @@ function formatProfileSummary(profile) {
     dopamineMode: profile.dopamineMode,
     personalizationEnabled: profile.personalizationEnabled,
     topTopics,
+    sessionTopics,
     moodScores: profile.moodScores,
     avgDwellMs: Math.round(profile.avgDwellMs),
     avgScrollVelocity: Math.round(profile.avgScrollVelocity),
@@ -433,12 +497,37 @@ function formatProfileSummary(profile) {
   };
 }
 
+function getSocialAffinityMap(userId) {
+  const map = new Map();
+  try {
+    const dmRows = db.prepare(`
+      SELECT CASE WHEN sender_id = ? THEN receiver_id ELSE sender_id END AS peer_id, COUNT(*) AS cnt
+      FROM messages
+      WHERE sender_id = ? OR receiver_id = ?
+      GROUP BY peer_id
+    `).all(userId, userId, userId);
+    for (const r of dmRows) {
+      map.set(r.peer_id, (map.get(r.peer_id) || 0) + Math.min(6, r.cnt * 0.35));
+    }
+  } catch {}
+  return map;
+}
+
+function sigmoid(x) {
+  return 1 / (1 + Math.exp(-x));
+}
+
+// 4-Stage Multi-Stage Recommendation Funnel
 function rankPostsForUser(userId, posts, options = {}) {
+  const t0 = Date.now();
   const profile = getOrCreateUserMlProfile(userId);
+  const sv = getSessionVector(userId);
   const requestedMood = options.mood && ALL_MOODS.includes(options.mood) ? options.mood : null;
   const effectiveMood = requestedMood || (profile.activeMood !== 'auto' ? profile.activeMood : profile.inferredMood);
   const dopamineMode = profile.dopamineMode || 'balanced';
   const doomScrollActive = profile.skipRate > 0.55 || profile.avgScrollVelocity > 1700;
+  const isLateNight = new Date().getHours() >= 22 || new Date().getHours() < 5;
+  const networkType = options.networkType || 'wifi';
 
   const cfSet = new Set(
     db.prepare(`SELECT target_id FROM user_relations WHERE user_id = ? AND type = 'close_friend'`).all(userId).map((r) => r.target_id)
@@ -446,68 +535,84 @@ function rankPostsForUser(userId, posts, options = {}) {
   const followSet = new Set(
     db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(userId).map((r) => r.following_id)
   );
+  const dmAffinityMap = getSocialAffinityMap(userId);
 
+  // STAGE 1: Candidate Generation (Social Graph + Topic Retrieval + Fresh Velocity)
+  const stage1Candidates = posts.slice(0, 150);
+
+  // STAGE 2: Deep Ranking (Action Probability Model)
   const now = Date.now();
-  const scored = posts.map((post, idx) => {
+  const stage2Ranked = stage1Candidates.map((post, idx) => {
     const meta = getOrCreatePostMeta(post);
     const ageHours = Math.max(0.2, (now - Number(post.created_at || now)) / 3600000);
 
-    // 1. Topic affinity
+    // Blend 65% long-term topic weights + 35% real-time session vector
     let topicAffinity = 0;
     let bestTopic = meta.topics[0] || 'general';
     let bestTopicW = 0;
     let suppressedPenalty = 0;
 
     for (const t of meta.topics) {
-      const w = Number(profile.topicWeights[t] || 0);
-      topicAffinity += w;
-      if (w > bestTopicW) {
-        bestTopicW = w;
+      const longW = Number(profile.topicWeights[t] || 0);
+      const sessW = Number(sv.topicWeights[t] || 0);
+      const blendedW = longW * 0.65 + sessW * 0.35;
+      topicAffinity += blendedW;
+      if (blendedW > bestTopicW) {
+        bestTopicW = blendedW;
         bestTopic = t;
       }
-      suppressedPenalty += Number(profile.suppressedTopics[t] || 0) * 3.5;
+      suppressedPenalty += Number(profile.suppressedTopics[t] || 0) * 3.8;
     }
 
-    // 2. Creator affinity & social closeness
     const isCf = cfSet.has(post.user_id);
     const isFollowing = followSet.has(post.user_id);
-    const creatorAffinity = Number(profile.creatorWeights[post.user_id] || 0) + (isCf ? 5.5 : isFollowing ? 2.2 : 0);
+    const dmBoost = dmAffinityMap.get(post.user_id) || 0;
+    const creatorAffinity = Number(profile.creatorWeights[post.user_id] || 0) + dmBoost + (isCf ? 5.5 : isFollowing ? 2.2 : 0);
 
-    // 3. Mood match
     const moodMatched = meta.mood === effectiveMood;
-    const moodBoost = moodMatched ? 6.0 : (profile.moodScores[meta.mood] || 1) * 0.6;
-
-    // 4. Dopamine pacing & Healthy Dopamine Guard
-    let dopamineBoost = 0;
-    let doomScrollGuard = false;
-    if (dopamineMode === 'high_energy') {
-      dopamineBoost = meta.energyScore * 4.5 + (post.category === 'vibe' ? 2.5 : 0);
-    } else if (dopamineMode === 'calm_focus') {
-      dopamineBoost = (1 - meta.energyScore) * 4.0 + (post.category === 'fragment' ? 2.0 : 0) + (isCf ? 3.0 : 0);
-    } else {
-      // balanced
-      if (doomScrollActive && (isCf || meta.mood === 'inspire' || meta.mood === 'chill')) {
-        dopamineBoost = 4.2;
-        doomScrollGuard = true;
-      } else {
-        dopamineBoost = meta.energyScore * 1.8;
-      }
-    }
-
-    // 5. Time-decayed engagement velocity
     const rawEng = (post.totalReactions || 0) * 2 + (post.totalComments || 0) * 3 + (post.shares_count || 0) * 4;
     const velocity = rawEng / Math.pow(ageHours + 2, 1.15);
 
-    // 6. Exploration (Bandit): ~18% of items get discovery boost if user has low signal on that topic
-    const isExploration = bestTopicW < 0.5 && (idx % 5 === 2);
-    const explorationBoost = isExploration ? 3.8 : 0;
+    // Predicted Action Probabilities P(watch), P(dm_share), P(comment), P(like), P(skip)
+    const pWatch = sigmoid((topicAffinity * 0.35 + (moodMatched ? 1.2 : 0) + (meta.energyScore - 0.4) * 1.1) - 0.3);
+    const pDmShare = sigmoid((creatorAffinity * 0.25 + meta.arousalScore * 1.4 + (isCf ? 1.0 : 0)) - 1.0);
+    const pComment = sigmoid((meta.arousalScore * 1.5 + (post.content?.includes('?') ? 0.8 : 0) + topicAffinity * 0.2) - 0.8);
+    const pLike = sigmoid((velocity * 0.2 + creatorAffinity * 0.2) - 0.2);
+    const pSkip = sigmoid((suppressedPenalty * 0.4 + (meta.topics[0] === 'general' && !moodMatched ? 0.6 : -0.4)) - 0.3);
+
+    // Multi-action weighted score: Score = w1*P(watch) + w2*P(dm_share) + w3*P(comment) + w4*P(like) - w5*P(skip)
+    let actionScore = 5.0 * pWatch + 4.5 * pDmShare + 3.2 * pComment + 1.2 * pLike - 4.2 * pSkip;
+
+    // Context & Device Signals (Late night chill / Wi-Fi HD video)
+    let contextBoost = 0;
+    if (isLateNight && (meta.mood === 'chill' || meta.mood === 'deep')) contextBoost += 1.8;
+    if (networkType === 'wifi' && post.media_type === 'video') contextBoost += 0.9;
+    if (networkType === '3g' && post.media_type === 'video') contextBoost -= 1.0;
+
+    // Dopamine Mode & High-Arousal Amplification
+    let dopamineBoost = 0;
+    let doomScrollGuard = false;
+    if (dopamineMode === 'high_energy') {
+      dopamineBoost = meta.energyScore * 3.5 + meta.arousalScore * 2.8 + (post.category === 'vibe' ? 2.0 : 0);
+    } else if (dopamineMode === 'calm_focus') {
+      dopamineBoost = (1 - meta.energyScore) * 3.5 - meta.arousalScore * 1.8 + (isCf ? 2.8 : 0);
+    } else {
+      if (doomScrollActive && (isCf || meta.mood === 'inspire' || meta.mood === 'chill')) {
+        dopamineBoost = 3.8;
+        doomScrollGuard = true;
+      } else {
+        dopamineBoost = meta.arousalScore * 1.5 + meta.energyScore * 1.2;
+      }
+    }
+
+    const isExploration = bestTopicW < 0.4 && (idx % 5 === 2);
+    const explorationBoost = isExploration ? 2.8 : 0;
 
     const totalScore = profile.personalizationEnabled
-      ? topicAffinity * 1.6 + creatorAffinity * 1.3 + moodBoost + dopamineBoost + velocity * 1.4 + explorationBoost - suppressedPenalty
+      ? actionScore + topicAffinity * 1.1 + creatorAffinity * 1.0 + contextBoost + dopamineBoost + velocity * 0.9 + explorationBoost - suppressedPenalty
       : velocity * 1.5 + (isCf ? 4 : isFollowing ? 2 : 0);
 
-    // Human-readable percentage (64..99)
-    const matchPct = Math.max(64, Math.min(99, Math.round(68 + Math.tanh(totalScore / 14) * 31)));
+    const matchPct = Math.max(64, Math.min(99, Math.round(68 + Math.tanh(totalScore / 15) * 31)));
 
     let reason = `${matchPct}% Match`;
     if (doomScrollGuard) {
@@ -525,24 +630,60 @@ function rankPostsForUser(userId, posts, options = {}) {
     return {
       ...post,
       _mlScore: totalScore,
+      _primaryTopic: bestTopic,
       mlMeta: {
         matchScore: matchPct,
         reason,
         mood: meta.mood,
         topics: meta.topics,
         energyScore: meta.energyScore,
+        arousalScore: meta.arousalScore,
+        pace: meta.pace,
+        pWatch: Number(pWatch.toFixed(2)),
+        pDmShare: Number(pDmShare.toFixed(2)),
         isExploration,
         doomScrollGuard
       }
     };
   });
 
-  scored.sort((a, b) => b._mlScore - a._mlScore || (b.created_at - a.created_at));
+  stage2Ranked.sort((a, b) => b._mlScore - a._mlScore || (b.created_at - a.created_at));
+
+  // STAGE 3: Re-Ranking & Integrity Layer (No back-to-back same creator + Topic diversity)
+  const pool = [...stage2Ranked];
+  const diversified = [];
+  while (pool.length > 0) {
+    const prev = diversified[diversified.length - 1];
+    const prev2 = diversified[diversified.length - 2];
+    let pickIdx = 0;
+
+    if (prev) {
+      for (let i = 0; i < Math.min(pool.length, 8); i++) {
+        const cand = pool[i];
+        const sameCreator = cand.user_id === prev.user_id;
+        const threeSameTopic = prev2 && cand._primaryTopic === prev._primaryTopic && prev._primaryTopic === prev2._primaryTopic;
+        if (!sameCreator && !threeSameTopic) {
+          pickIdx = i;
+          break;
+        }
+      }
+    }
+    diversified.push(pool.splice(pickIdx, 1)[0]);
+  }
+
+  const latencyMs = Math.max(1, Date.now() - t0);
   return {
-    posts: scored.map(({ _mlScore, ...rest }) => rest),
+    posts: diversified.map(({ _mlScore, _primaryTopic, ...rest }) => rest),
     effectiveMood,
     dopamineMode,
-    doomScrollActive
+    doomScrollActive,
+    pipelineStats: {
+      stage1Candidates: stage1Candidates.length,
+      stage2Ranked: stage2Ranked.length,
+      stage3Diversified: diversified.length,
+      latencyMs,
+      sessionTopicsCount: Object.keys(sv.topicWeights).length
+    }
   };
 }
 
@@ -564,6 +705,7 @@ function rankUsersForExplore(userId, users) {
   const myTopics = profile.topicWeights || {};
   const me = db.prepare('SELECT location FROM users WHERE id = ?').get(userId);
   const myCity = (me?.location || '').split(',')[0].trim().toLowerCase();
+  const dmMap = getSocialAffinityMap(userId);
 
   const myFollowing = new Set(
     db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(userId).map((r) => r.following_id)
@@ -581,14 +723,13 @@ function rankUsersForExplore(userId, users) {
       }
     }
 
-    // Mutuals
     const theirFollowers = db.prepare('SELECT follower_id FROM follows WHERE following_id = ?').all(u.id).map((r) => r.follower_id);
     const mutualCount = theirFollowers.filter((fid) => myFollowing.has(fid)).length;
 
     const theirCity = (u.location || '').split(',')[0].trim().toLowerCase();
     const sameCity = !!(myCity && theirCity && myCity === theirCity);
 
-    const raw = overlapScore * 2.2 + mutualCount * 2.5 + (sameCity ? 3.0 : 0) + (profile.creatorWeights[u.id] || 0);
+    const raw = overlapScore * 2.2 + mutualCount * 2.5 + (sameCity ? 3.0 : 0) + (dmMap.get(u.id) || 0) + (profile.creatorWeights[u.id] || 0);
     const compatibilityScore = Math.max(58, Math.min(99, Math.round(62 + Math.tanh(raw / 10) * 37)));
 
     const reasons = [];
@@ -614,10 +755,11 @@ function rankNotifications(userId, notifications) {
   const cfSet = new Set(
     db.prepare(`SELECT target_id FROM user_relations WHERE user_id = ? AND type = 'close_friend'`).all(userId).map((r) => r.target_id)
   );
+  const dmMap = getSocialAffinityMap(userId);
 
   const ranked = notifications.map((n) => {
     const isCf = cfSet.has(n.actor_id);
-    const creatorW = Number(profile.creatorWeights[n.actor_id] || 0);
+    const creatorW = Number(profile.creatorWeights[n.actor_id] || 0) + (dmMap.get(n.actor_id) || 0);
     let typeBase = 2;
     if (n.type === 'call' || n.type === 'mention' || n.type === 'reply') typeBase = 6;
     else if (n.type === 'comment' || n.type === 'follow') typeBase = 4;
@@ -631,7 +773,7 @@ function rankNotifications(userId, notifications) {
       ? 'Direct Conversation'
       : creatorW > 2
       ? 'Frequent Connection'
-      : 'Activity Digest';
+      : 'Batched Digest';
 
     return {
       ...n,
@@ -731,7 +873,6 @@ function getCreatorDataAnalysis(userId) {
   const postMap = new Map(posts.map((p) => [p.id, p]));
   const postIds = posts.map((p) => p.id);
 
-  // Hourly 24 buckets
   const hourly = Array.from({ length: 24 }, (_, hour) => ({
     hour,
     label: `${String(hour).padStart(2, '0')}:00`,
@@ -800,10 +941,10 @@ function getCreatorDataAnalysis(userId) {
         }
       }
 
-      if (['dwell', 'vibe_watch', 'view', 'skip', 'vibe_replay'].includes(evt.event_type)) {
+      if (['dwell', 'vibe_watch', 'view', 'skip', 'fast_swipe', 'vibe_replay'].includes(evt.event_type)) {
         formatStats[cat].views += 1;
       }
-      if (evt.event_type === 'skip' || (evt.dwell_ms > 0 && evt.dwell_ms < 1300)) {
+      if (evt.event_type === 'skip' || evt.event_type === 'fast_swipe' || (evt.dwell_ms > 0 && evt.dwell_ms < 1300)) {
         formatStats[cat].skips += 1;
       }
       if ((evt.event_type === 'vibe_watch' && evt.watch_pct >= 80) || evt.event_type === 'vibe_replay' || evt.dwell_ms >= 5000) {

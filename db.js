@@ -473,10 +473,20 @@ db.exec(`
     topics_json TEXT DEFAULT '["general"]',
     mood TEXT DEFAULT 'chill',
     energy_score REAL DEFAULT 0.5,
+    arousal_score REAL DEFAULT 0.4,
+    pace TEXT DEFAULT 'medium',
     computed_at INTEGER NOT NULL,
     FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
   );
 `);
+
+// Safe migrations for post_ml_metadata columns
+for (const col of [
+  'ALTER TABLE post_ml_metadata ADD COLUMN arousal_score REAL DEFAULT 0.4',
+  "ALTER TABLE post_ml_metadata ADD COLUMN pace TEXT DEFAULT 'medium'"
+]) {
+  try { db.exec(col); } catch {}
+}
 
 // Normalize existing rows so videos -> 'vibe' and text-only non-shared -> 'fragment'
 db.exec(`

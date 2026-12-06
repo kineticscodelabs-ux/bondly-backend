@@ -75,13 +75,17 @@ router.get('/feed', authMiddleware, (req, res) => {
   }
 
   if (sort === 'for_you' || sort === 'smart') {
-    const ranked = rankPostsForUser(req.userId, posts, { mood: req.query.mood });
+    const ranked = rankPostsForUser(req.userId, posts, {
+      mood: req.query.mood,
+      networkType: req.query.net
+    });
     return res.json({
       posts: ranked.posts,
       ml: {
         effectiveMood: ranked.effectiveMood,
         dopamineMode: ranked.dopamineMode,
-        doomScrollActive: ranked.doomScrollActive
+        doomScrollActive: ranked.doomScrollActive,
+        pipelineStats: ranked.pipelineStats
       }
     });
   }
