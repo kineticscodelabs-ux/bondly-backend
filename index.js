@@ -28,6 +28,10 @@ const messageRoutes = require('./routes/messages');
 const notificationRoutes = require('./routes/notifications');
 const integrationRoutes = require('./routes/integrations');
 const { router: settingsRoutes } = require('./routes/settings');
+const { router: aiRoutes } = require('./routes/ai');
+const groupRoutes = require('./routes/groups');
+const liveRoutes = require('./routes/live');
+const analyticsRoutes = require('./routes/analytics');
 
 const app = express();
 app.disable('x-powered-by');
@@ -108,6 +112,10 @@ app.use('/api/messages', messageRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/integrations', integrationRoutes);
 app.use('/api/settings', settingsRoutes);
+app.use('/api/ai', aiRoutes);
+app.use('/api/groups', groupRoutes);
+app.use('/api/live', liveRoutes);
+app.use('/api/analytics', analyticsRoutes);
 
 app.get('/', (req, res) => {
   res.json({
@@ -280,6 +288,44 @@ io.on('connection', (socket) => {
 
   socket.on('call:end', ({ to }) => {
     emitToUser(to, 'call:ended', { from: userId });
+  });
+
+  // Phase 2: Group Rooms & Live Stream Real-Time Events
+  socket.on('group:join', ({ groupId }) => {
+    if (groupId) socket.join(`group:${groupId}`);
+  });
+
+  socket.on('group:leave', ({ groupId }) => {
+    if (groupId) socket.leave(`group:${groupId}`);
+  });
+
+  socket.on('live:join', ({ streamId }) => {
+    if (!streamId) return;
+    socket.join(`live:${streamId}`);
+    const count = io.sockets.adapter.rooms.get(`live:${streamId}`)?.size || 1;
+    io.to(`live:${streamId}`).emit('live:viewers', { streamId, count });
+  });
+
+  socket.on('live:leave', ({ streamId }) => {
+    if (!streamId) return;
+    socket.leave(`live:${streamId}`);
+    const count = io.sockets.adapter.rooms.get(`live:${streamId}`)?.size || 0;
+    io.to(`live:${streamId}`).emit('live:viewers', { streamId, count });
+  });
+
+  socket.on('live:comment', ({ streamId, author, text }) => {
+    if (!streamId || !text) return;
+    io.to(`live:${streamId}`).emit('live:comment', {
+      id: Date.now() + Math.random(),
+      author,
+      text: String(text).slice(0, 200),
+      createdAt: Date.now()
+    });
+  });
+
+  socket.on('live:reaction', ({ streamId, emoji }) => {
+    if (!streamId || !emoji) return;
+    io.to(`live:${streamId}`).emit('live:reaction', { id: Date.now() + Math.random(), emoji });
   });
 
   socket.on('disconnect', () => {

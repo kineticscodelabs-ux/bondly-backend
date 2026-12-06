@@ -212,6 +212,50 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (target_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    creator_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS group_members (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT DEFAULT 'member',
+    joined_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id),
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS group_messages (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    content TEXT DEFAULT '',
+    poll_question TEXT DEFAULT '',
+    poll_options TEXT DEFAULT '',
+    poll_votes TEXT DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS live_streams (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    audience TEXT DEFAULT 'public',
+    is_active INTEGER DEFAULT 1,
+    viewer_count INTEGER DEFAULT 0,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER DEFAULT NULL,
+    FOREIGN KEY (host_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 db.exec(`

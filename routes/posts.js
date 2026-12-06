@@ -6,6 +6,7 @@ const { upload } = require('../middleware/upload');
 const { hydratePost, createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncPostToPg, deletePostFromPg } = require('../utils/pgSync');
+const { analyzeTextSafety } = require('./ai');
 
 const router = express.Router();
 
@@ -16,11 +17,11 @@ router.get('/feed', authMiddleware, (req, res) => {
 
   const whereClause = validCategories.includes(category) ? 'WHERE p.category = ?' : '';
   const orderClause =
-    sort === 'popular'
+    sort === 'popular' || req.query.sort === 'smart'
       ? `ORDER BY (
-          (SELECT COUNT(*) FROM post_reactions pr WHERE pr.post_id = p.id) +
-          (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) +
-          p.shares_count
+          (SELECT COUNT(*) FROM post_reactions pr WHERE pr.post_id = p.id) * 2 +
+          (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) * 3 +
+          p.shares_count * 4
         ) DESC, p.created_at DESC`
       : 'ORDER BY p.created_at DESC';
 
@@ -72,6 +73,10 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
 
     if (!content && !mediaUrl) {
       return res.status(400).json({ error: 'Post cannot be empty' });
+    }
+    const mod = analyzeTextSafety(content);
+    if (!mod.safe) {
+      return res.status(400).json({ error: mod.reasons[0] || 'Content blocked by AI moderation' });
     }
 
     let category = 'post';
@@ -167,6 +172,10 @@ router.post('/:id/comments', authMiddleware, (req, res) => {
   const content = (req.body.content || '').trim();
   const parentId = req.body.parentId || null;
   if (!content) return res.status(400).json({ error: 'Comment cannot be empty' });
+  const mod = analyzeTextSafety(content);
+  if (!mod.safe) {
+    return res.status(400).json({ error: mod.reasons[0] || 'Comment blocked by AI moderation' });
+  }
 
   const authorSettings = db.prepare('SELECT comment_audience, hidden_words FROM user_settings WHERE user_id = ?').get(post.user_id);
   if (authorSettings && post.user_id !== req.userId) {

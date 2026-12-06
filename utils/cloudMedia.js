@@ -34,7 +34,10 @@ async function uploadToCloudinary(file) {
   form.append('folder', folder);
   form.append('signature', signature);
 
-  const resourceType = file.mimetype.startsWith('video/') ? 'video' : 'image';
+  const resourceType =
+    file.mimetype.startsWith('video/') || file.mimetype.startsWith('audio/')
+      ? 'video'
+      : 'image';
   const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`, {
     method: 'POST',
     body: form
@@ -72,7 +75,11 @@ async function uploadToSupabase(file) {
 
 async function uploadMediaFile(file) {
   if (!file) return { url: '', mediaType: '' };
-  const mediaType = file.mimetype.startsWith('video/') ? 'video' : 'image';
+  const mediaType = file.mimetype.startsWith('video/')
+    ? 'video'
+    : file.mimetype.startsWith('audio/')
+    ? 'audio'
+    : 'image';
 
   if (isCloudinaryConfigured()) {
     const url = await uploadToCloudinary(file);

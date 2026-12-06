@@ -157,6 +157,30 @@ async function ensureTables(p) {
       content TEXT NOT NULL,
       updated_at BIGINT
     );
+    CREATE TABLE IF NOT EXISTS bondly_groups (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      creator_id TEXT NOT NULL,
+      created_at BIGINT
+    );
+    CREATE TABLE IF NOT EXISTS bondly_group_members (
+      group_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      role TEXT DEFAULT 'member',
+      joined_at BIGINT,
+      PRIMARY KEY (group_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS bondly_group_messages (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      content TEXT DEFAULT '',
+      poll_question TEXT DEFAULT '',
+      poll_options TEXT DEFAULT '',
+      poll_votes TEXT DEFAULT '{}',
+      created_at BIGINT
+    );
   `);
 
   const alterCols = [
@@ -356,6 +380,26 @@ async function syncAllToPg() {
       await p.query(
         `INSERT INTO bondly_user_relations (user_id, target_id, type, created_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
         [rel.user_id, rel.target_id, rel.type, rel.created_at]
+      );
+    }
+    for (const g of db.prepare('SELECT * FROM groups').all()) {
+      await p.query(
+        `INSERT INTO bondly_groups (id, name, description, creator_id, created_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING`,
+        [g.id, g.name, g.description || '', g.creator_id, g.created_at]
+      );
+    }
+    for (const gm of db.prepare('SELECT * FROM group_members').all()) {
+      await p.query(
+        `INSERT INTO bondly_group_members (group_id, user_id, role, joined_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+        [gm.group_id, gm.user_id, gm.role || 'member', gm.joined_at]
+      );
+    }
+    for (const gmsg of db.prepare('SELECT * FROM group_messages').all()) {
+      await p.query(
+        `INSERT INTO bondly_group_messages (id, group_id, sender_id, content, poll_question, poll_options, poll_votes, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO UPDATE SET poll_votes = EXCLUDED.poll_votes`,
+        [gmsg.id, gmsg.group_id, gmsg.sender_id, gmsg.content || '', gmsg.poll_question || '', gmsg.poll_options || '', gmsg.poll_votes || '{}', gmsg.created_at]
       );
     }
   } catch (err) {
@@ -592,6 +636,28 @@ async function initCloudSql() {
       const t = mapUid(rel.target_id);
       if (validUserIds.has(u) && validUserIds.has(t)) {
         try { insRel.run(u, t, rel.type, Number(rel.created_at) || Date.now()); } catch {}
+      }
+    }
+
+    const insGroup = db.prepare('INSERT OR IGNORE INTO groups (id, name, description, creator_id, created_at) VALUES (?, ?, ?, ?, ?)');
+    for (const g of (await p.query('SELECT * FROM bondly_groups')).rows) {
+      const c = mapUid(g.creator_id);
+      if (validUserIds.has(c)) {
+        try { insGroup.run(g.id, g.name, g.description || '', c, Number(g.created_at) || Date.now()); } catch {}
+      }
+    }
+    const insGM = db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)');
+    for (const gm of (await p.query('SELECT * FROM bondly_group_members')).rows) {
+      const u = mapUid(gm.user_id);
+      if (validUserIds.has(u)) {
+        try { insGM.run(gm.group_id, u, gm.role || 'member', Number(gm.joined_at) || Date.now()); } catch {}
+      }
+    }
+    const insGMsg = db.prepare('INSERT OR IGNORE INTO group_messages (id, group_id, sender_id, content, poll_question, poll_options, poll_votes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const gmsg of (await p.query('SELECT * FROM bondly_group_messages')).rows) {
+      const s = mapUid(gmsg.sender_id);
+      if (validUserIds.has(s)) {
+        try { insGMsg.run(gmsg.id, gmsg.group_id, s, gmsg.content || '', gmsg.poll_question || '', gmsg.poll_options || '', gmsg.poll_votes || '{}', Number(gmsg.created_at) || Date.now()); } catch {}
       }
     }
 

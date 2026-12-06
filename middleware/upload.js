@@ -21,7 +21,8 @@ const storage = multer.diskStorage({
 const fileFilter = (req, file, cb) => {
   const allowed = [
     'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-    'video/mp4', 'video/webm', 'video/quicktime', 'video/ogg'
+    'video/mp4', 'video/webm', 'video/quicktime', 'video/ogg',
+    'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav'
   ];
   if (allowed.includes(file.mimetype)) {
     cb(null, true);
