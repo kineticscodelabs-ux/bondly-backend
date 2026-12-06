@@ -199,7 +199,15 @@ async function ensureTables(p) {
     `ALTER TABLE bondly_messages ADD COLUMN IF NOT EXISTS is_forwarded INT DEFAULT 0`,
     `ALTER TABLE bondly_messages ADD COLUMN IF NOT EXISTS deleted_for_sender INT DEFAULT 0`,
     `ALTER TABLE bondly_messages ADD COLUMN IF NOT EXISTS deleted_for_receiver INT DEFAULT 0`,
-    `ALTER TABLE bondly_messages ADD COLUMN IF NOT EXISTS deleted_for_everyone INT DEFAULT 0`
+    `ALTER TABLE bondly_messages ADD COLUMN IF NOT EXISTS deleted_for_everyone INT DEFAULT 0`,
+    `ALTER TABLE bondly_users ADD COLUMN IF NOT EXISTS verified_human INT DEFAULT 0`,
+    `ALTER TABLE bondly_users ADD COLUMN IF NOT EXISTS radar_opt_in INT DEFAULT 0`,
+    `ALTER TABLE bondly_users ADD COLUMN IF NOT EXISTS city TEXT DEFAULT ''`,
+    `ALTER TABLE bondly_posts ADD COLUMN IF NOT EXISTS scheduled_at BIGINT DEFAULT NULL`,
+    `ALTER TABLE bondly_posts ADD COLUMN IF NOT EXISTS collab_user_id TEXT DEFAULT NULL`,
+    `ALTER TABLE bondly_posts ADD COLUMN IF NOT EXISTS ama_question TEXT DEFAULT ''`,
+    `ALTER TABLE bondly_user_settings ADD COLUMN IF NOT EXISTS quiet_mode INT DEFAULT 0`,
+    `ALTER TABLE bondly_user_settings ADD COLUMN IF NOT EXISTS feed_weights TEXT DEFAULT '{"closeFriends":50,"following":30,"explore":20}'`
   ];
   for (const sql of alterCols) {
     await p.query(sql).catch(() => {});

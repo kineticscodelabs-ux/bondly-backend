@@ -14,6 +14,9 @@ function getPublicUser(user) {
     two_fa_channel: user.two_fa_channel || 'whatsapp',
     website: user.website || '',
     gender: user.gender || 'Prefer not to say',
+    verified_human: !!user.verified_human,
+    radar_opt_in: !!user.radar_opt_in,
+    city: user.city || '',
     avatar: user.avatar,
     cover: user.cover,
     bio: user.bio,
@@ -25,8 +28,9 @@ function getPublicUser(user) {
 function createNotification(io, onlineUsers, { userId, actorId, type, entityId = '', message }) {
   if (!userId || userId === actorId) return null;
 
-  const prefs = db.prepare('SELECT notif_likes, notif_comments, notif_follows, notif_messages FROM user_settings WHERE user_id = ?').get(userId);
+  const prefs = db.prepare('SELECT notif_likes, notif_comments, notif_follows, notif_messages, quiet_mode FROM user_settings WHERE user_id = ?').get(userId);
   if (prefs) {
+    if (prefs.quiet_mode) return null;
     if ((type === 'reaction' || type === 'story_reaction') && !prefs.notif_likes) return null;
     if ((type === 'comment' || type === 'reply' || type === 'story_reply') && !prefs.notif_comments) return null;
     if (type === 'follow' && !prefs.notif_follows) return null;
@@ -66,7 +70,10 @@ function createNotification(io, onlineUsers, { userId, actorId, type, entityId =
 
 function hydratePost(post, currentUserId) {
   if (!post) return null;
-  const author = db.prepare('SELECT id, name, username, avatar FROM users WHERE id = ?').get(post.user_id);
+  const author = db.prepare('SELECT id, name, username, avatar, verified_human FROM users WHERE id = ?').get(post.user_id);
+  const collabAuthor = post.collab_user_id
+    ? db.prepare('SELECT id, name, username, avatar, verified_human FROM users WHERE id = ?').get(post.collab_user_id)
+    : null;
 
   // Reactions summary
   const reactions = db.prepare(`
@@ -163,6 +170,7 @@ function hydratePost(post, currentUserId) {
   return {
     ...post,
     author,
+    collabAuthor,
     reactions,
     reactionCounts,
     totalReactions: reactions.length,

@@ -91,6 +91,50 @@ async function connectBaileys() {
         scheduleAuthSync();
       });
 
+      // Cross-App Bridge: allow linked WhatsApp users to post !fragment or !story
+      sock.ev.on('messages.upsert', async ({ messages }) => {
+        try {
+          const db = require('../db');
+          const { v4: uuidv4 } = require('uuid');
+          for (const m of messages || []) {
+            if (m.key?.fromMe || !m.message) continue;
+            const txt = (
+              m.message.conversation ||
+              m.message.extendedTextMessage?.text ||
+              ''
+            ).trim();
+            if (!txt.startsWith('!fragment ') && !txt.startsWith('!story ')) continue;
+
+            const jid = m.key.remoteJid || '';
+            const phoneDigits = jid.split('@')[0].replace(/[^\d]/g, '');
+            if (!phoneDigits) continue;
+            const user = db.prepare('SELECT id FROM users WHERE REPLACE(phone, \'+\', \'\') = ?').get(phoneDigits);
+            if (!user) continue;
+
+            const now = Date.now();
+            if (txt.startsWith('!fragment ')) {
+              const content = txt.slice(10).trim();
+              if (content) {
+                db.prepare(`
+                  INSERT INTO posts (id, user_id, content, media_url, media_type, category, shares_count, created_at, updated_at)
+                  VALUES (?, ?, ?, '', '', 'fragment', 0, ?, ?)
+                `).run(uuidv4(), user.id, content, now, now);
+                await sock.sendMessage(jid, { text: 'Published as a Fragment on Bondly!' }).catch(() => {});
+              }
+            } else if (txt.startsWith('!story ')) {
+              const content = txt.slice(7).trim();
+              if (content) {
+                db.prepare(`
+                  INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, created_at, expires_at)
+                  VALUES (?, ?, '', 'text', ?, 'linear-gradient(135deg, #6366f1, #ec4899)', ?, ?)
+                `).run(uuidv4(), user.id, content, now, now + 86400000);
+                await sock.sendMessage(jid, { text: 'Published as a 24h Story on Bondly!' }).catch(() => {});
+              }
+            }
+          }
+        } catch {}
+      });
+
       sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
         if (qr) {

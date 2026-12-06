@@ -12,12 +12,20 @@ const router = express.Router();
 
 router.get('/feed', authMiddleware, (req, res) => {
   const category = req.query.category || 'all';
-  const sort = req.query.sort === 'popular' ? 'popular' : 'latest';
+  const sort = req.query.sort || 'latest';
   const validCategories = ['post', 'fragment', 'vibe'];
+  const now = Date.now();
 
-  const whereClause = validCategories.includes(category) ? 'WHERE p.category = ?' : '';
+  const whereParts = ['(p.scheduled_at IS NULL OR p.scheduled_at <= ?)'];
+  const params = [now];
+  if (validCategories.includes(category)) {
+    whereParts.push('p.category = ?');
+    params.push(category);
+  }
+  const whereClause = `WHERE ${whereParts.join(' AND ')}`;
+
   const orderClause =
-    sort === 'popular' || req.query.sort === 'smart'
+    sort === 'popular' || sort === 'smart'
       ? `ORDER BY (
           (SELECT COUNT(*) FROM post_reactions pr WHERE pr.post_id = p.id) * 2 +
           (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) * 3 +
@@ -26,16 +34,41 @@ router.get('/feed', authMiddleware, (req, res) => {
       : 'ORDER BY p.created_at DESC';
 
   const sql = `SELECT p.* FROM posts p ${whereClause} ${orderClause} LIMIT 60`;
-  const rawPosts = validCategories.includes(category)
-    ? db.prepare(sql).all(category)
-    : db.prepare(sql).all();
+  const rawPosts = db.prepare(sql).all(...params);
 
   const blockedSet = new Set(
     db.prepare(`SELECT target_id FROM user_relations WHERE user_id = ? AND type = 'blocked'`).all(req.userId).map((r) => r.target_id)
   );
-  const posts = rawPosts
+  let posts = rawPosts
     .filter((p) => !blockedSet.has(p.user_id))
     .map((p) => hydratePost(p, req.userId));
+
+  if (sort === 'custom') {
+    const cfSet = new Set(
+      db.prepare(`SELECT target_id FROM user_relations WHERE user_id = ? AND type = 'close_friend'`).all(req.userId).map((r) => r.target_id)
+    );
+    const followSet = new Set(
+      db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
+    );
+    const sRow = db.prepare('SELECT feed_weights FROM user_settings WHERE user_id = ?').get(req.userId);
+    let weights = { closeFriends: 50, following: 30, explore: 20 };
+    try {
+      if (sRow?.feed_weights) weights = JSON.parse(sRow.feed_weights);
+    } catch {}
+
+    posts.sort((a, b) => {
+      const scoreOf = (p) => {
+        const base = cfSet.has(p.user_id)
+          ? (weights.closeFriends || 50)
+          : followSet.has(p.user_id)
+          ? (weights.following || 30)
+          : (weights.explore || 20);
+        return base + (p.totalReactions || 0) * 2 + (p.totalComments || 0);
+      };
+      return scoreOf(b) - scoreOf(a);
+    });
+  }
+
   res.json({ posts });
 });
 
@@ -88,18 +121,29 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
       category = req.body.category === 'post' ? 'post' : 'fragment';
     }
 
+    const scheduledAt = req.body.scheduledAt ? Number(req.body.scheduledAt) : null;
+    const amaQuestion = (req.body.amaQuestion || '').trim();
+    let collabUserId = null;
+    if (req.body.collabUsername) {
+      const cleanCollab = req.body.collabUsername.trim().replace(/^@/, '').toLowerCase();
+      const collabUser = db.prepare('SELECT id FROM users WHERE username = ?').get(cleanCollab);
+      if (collabUser && collabUser.id !== req.userId) collabUserId = collabUser.id;
+    }
+
     const id = uuidv4();
     const now = Date.now();
     db.prepare(`
-      INSERT INTO posts (id, user_id, content, media_url, media_type, category, shared_post_id, shares_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
-    `).run(id, req.userId, content, mediaUrl, mediaType, category, now, now);
+      INSERT INTO posts (id, user_id, content, media_url, media_type, category, scheduled_at, collab_user_id, ama_question, shared_post_id, shares_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+    `).run(id, req.userId, content, mediaUrl, mediaType, category, scheduledAt, collabUserId, amaQuestion, now, now);
 
     const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
     syncPostToPg(rawPost);
     const post = hydratePost(rawPost, req.userId);
-    req.app.get('io')?.emit('post:new', post);
-    res.status(201).json({ post });
+    if (!scheduledAt || scheduledAt <= now) {
+      req.app.get('io')?.emit('post:new', post);
+    }
+    res.status(201).json({ post, scheduled: !!(scheduledAt && scheduledAt > now) });
   } catch (err) {
     console.error('Create post error:', err);
     res.status(500).json({ error: 'Failed to create post' });

@@ -346,15 +346,45 @@ router.post('/recovery/reset', (req, res) => {
   res.json({ ok: true, message: 'Password reset successful. You can now log in.' });
 });
 
-// 6. Webhooks for Telegram Bot & WhatsApp Cloud API
+// 6. Webhooks for Telegram Bot & WhatsApp Cloud API (+ Cross-App Story/Fragment Bridge)
 router.post('/telegram/webhook', async (req, res) => {
   try {
     const msg = req.body?.message;
-    if (msg?.chat?.id && msg.text?.startsWith('/start')) {
+    const chatId = msg?.chat?.id ? String(msg.chat.id) : null;
+    const text = (msg?.text || '').trim();
+    if (!chatId || !text) return res.json({ ok: true });
+
+    if (text.startsWith('/start')) {
       await sendTelegramMessage(
-        String(msg.chat.id),
-        `Welcome to Bondly Bot! Your Telegram Chat ID is: ${msg.chat.id}`
+        chatId,
+        `Welcome to Bondly Bot! Your Telegram Chat ID is: ${chatId}\n\nCommands:\n/fragment <text> — Post a Fragment\n/story <text> — Post a 24h Story`
       ).catch(() => {});
+      return res.json({ ok: true });
+    }
+
+    const user = db.prepare('SELECT id, name FROM users WHERE telegram_chat_id = ?').get(chatId);
+    if (!user) return res.json({ ok: true });
+
+    if (text.startsWith('/fragment ')) {
+      const content = text.slice(10).trim();
+      if (content) {
+        const now = Date.now();
+        db.prepare(`
+          INSERT INTO posts (id, user_id, content, media_url, media_type, category, shares_count, created_at, updated_at)
+          VALUES (?, ?, ?, '', '', 'fragment', 0, ?, ?)
+        `).run(uuidv4(), user.id, content, now, now);
+        await sendTelegramMessage(chatId, 'Published as a Fragment on Bondly!').catch(() => {});
+      }
+    } else if (text.startsWith('/story ')) {
+      const content = text.slice(7).trim();
+      if (content) {
+        const now = Date.now();
+        db.prepare(`
+          INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, created_at, expires_at)
+          VALUES (?, ?, '', 'text', ?, 'linear-gradient(135deg, #6366f1, #ec4899)', ?, ?)
+        `).run(uuidv4(), user.id, content, now, now + 86400000);
+        await sendTelegramMessage(chatId, 'Published as a 24h Story on Bondly!').catch(() => {});
+      }
     }
     res.json({ ok: true });
   } catch {

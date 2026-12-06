@@ -182,6 +182,52 @@ try {
 try {
   db.exec(`ALTER TABLE messages ADD COLUMN deleted_for_everyone INTEGER DEFAULT 0;`);
 } catch {}
+try {
+  db.exec(`ALTER TABLE messages ADD COLUMN is_vanish INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN verified_human INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN verified_at INTEGER DEFAULT NULL;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN radar_opt_in INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE users ADD COLUMN city TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN scheduled_at INTEGER DEFAULT NULL;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN collab_user_id TEXT DEFAULT NULL;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE posts ADD COLUMN ama_question TEXT DEFAULT '';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE user_settings ADD COLUMN quiet_mode INTEGER DEFAULT 0;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE user_settings ADD COLUMN feed_weights TEXT DEFAULT '{"closeFriends":50,"following":30,"explore":20}';`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE groups ADD COLUMN max_members INTEGER DEFAULT 50;`);
+} catch {}
+try {
+  db.exec(`ALTER TABLE groups ADD COLUMN pod_topic TEXT DEFAULT '';`);
+} catch {}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS golden_passes (
+    code TEXT PRIMARY KEY,
+    creator_id TEXT NOT NULL,
+    used_by TEXT DEFAULT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS user_settings (

@@ -32,6 +32,7 @@ const { router: aiRoutes } = require('./routes/ai');
 const groupRoutes = require('./routes/groups');
 const liveRoutes = require('./routes/live');
 const analyticsRoutes = require('./routes/analytics');
+const phase2Routes = require('./routes/phase2');
 
 const app = express();
 app.disable('x-powered-by');
@@ -116,6 +117,7 @@ app.use('/api/ai', aiRoutes);
 app.use('/api/groups', groupRoutes);
 app.use('/api/live', liveRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/phase2', phase2Routes);
 
 app.get('/', (req, res) => {
   res.json({
@@ -264,8 +266,19 @@ io.on('connection', (socket) => {
     emitToUser(to, 'typing:stop', { from: userId });
   });
 
-  // WebRTC Voice & Video Call Signaling
+  // WebRTC Voice & Video Call Signaling (+ Offline Missed Call WhatsApp/Telegram Alert)
   socket.on('call:offer', ({ to, offer, callType, caller }) => {
+    const targetSockets = onlineUsers.get(to);
+    if (!targetSockets || targetSockets.size === 0) {
+      const peer = db.prepare('SELECT phone, telegram_chat_id FROM users WHERE id = ?').get(to);
+      if (peer) {
+        const { sendWhatsAppMessage, sendTelegramMessage } = require('./utils/messagingOtp');
+        const txt = `Bondly Missed ${callType === 'video' ? 'Video' : 'Voice'} Call from ${caller?.name || 'a friend'}.`;
+        if (peer.telegram_chat_id) sendTelegramMessage(peer.telegram_chat_id, txt).catch(() => {});
+        else if (peer.phone) sendWhatsAppMessage(peer.phone, txt).catch(() => {});
+      }
+      return;
+    }
     emitToUser(to, 'call:incoming', {
       from: userId,
       offer,
@@ -326,6 +339,20 @@ io.on('connection', (socket) => {
   socket.on('live:reaction', ({ streamId, emoji }) => {
     if (!streamId || !emoji) return;
     io.to(`live:${streamId}`).emit('live:reaction', { id: Date.now() + Math.random(), emoji });
+  });
+
+  // Co-Vibe Watch Together & Vanish Screenshot Alert
+  socket.on('covibe:join', ({ roomId }) => {
+    if (roomId) socket.join(`covibe:${roomId}`);
+  });
+
+  socket.on('covibe:sync', ({ roomId, videoUrl, currentTime, playing }) => {
+    if (!roomId) return;
+    socket.to(`covibe:${roomId}`).emit('covibe:sync', { videoUrl, currentTime, playing, from: userId });
+  });
+
+  socket.on('chat:screenshot_alert', ({ to, byName }) => {
+    emitToUser(to, 'chat:screenshot_alert', { from: userId, byName });
   });
 
   socket.on('disconnect', () => {

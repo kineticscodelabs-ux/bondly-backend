@@ -27,7 +27,11 @@ function getOrCreateSettings(userId) {
     notif_follows: !!row.notif_follows,
     notif_messages: !!row.notif_messages,
     language: row.language || 'English',
-    theme: row.theme || 'light'
+    theme: row.theme || 'light',
+    quiet_mode: !!row.quiet_mode,
+    feed_weights: row.feed_weights
+      ? JSON.parse(row.feed_weights)
+      : { closeFriends: 50, following: 30, explore: 20 }
   };
 }
 
@@ -68,7 +72,9 @@ router.put('/', authMiddleware, (req, res) => {
     notif_follows: req.body.notif_follows !== undefined ? (req.body.notif_follows ? 1 : 0) : (current.notif_follows ? 1 : 0),
     notif_messages: req.body.notif_messages !== undefined ? (req.body.notif_messages ? 1 : 0) : (current.notif_messages ? 1 : 0),
     language: req.body.language || current.language,
-    theme: ['light', 'dark', 'system'].includes(req.body.theme) ? req.body.theme : current.theme
+    theme: ['light', 'dark', 'system'].includes(req.body.theme) ? req.body.theme : current.theme,
+    quiet_mode: req.body.quiet_mode !== undefined ? (req.body.quiet_mode ? 1 : 0) : (current.quiet_mode ? 1 : 0),
+    feed_weights: req.body.feed_weights ? JSON.stringify(req.body.feed_weights) : JSON.stringify(current.feed_weights)
   };
 
   db.prepare(`
@@ -76,13 +82,13 @@ router.put('/', authMiddleware, (req, res) => {
       is_private = ?, show_activity_status = ?, allow_story_replies = ?,
       allow_sharing = ?, allow_tags = ?, comment_audience = ?, hidden_words = ?,
       notif_likes = ?, notif_comments = ?, notif_follows = ?, notif_messages = ?,
-      language = ?, theme = ?, updated_at = ?
+      language = ?, theme = ?, quiet_mode = ?, feed_weights = ?, updated_at = ?
     WHERE user_id = ?
   `).run(
     next.is_private, next.show_activity_status, next.allow_story_replies,
     next.allow_sharing, next.allow_tags, next.comment_audience, next.hidden_words,
     next.notif_likes, next.notif_comments, next.notif_follows, next.notif_messages,
-    next.language, next.theme, Date.now(), req.userId
+    next.language, next.theme, next.quiet_mode, next.feed_weights, Date.now(), req.userId
   );
 
   const settings = getOrCreateSettings(req.userId);

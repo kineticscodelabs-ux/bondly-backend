@@ -5,6 +5,7 @@ const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
 const { createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
+const { sendWhatsAppMessage, sendTelegramMessage } = require('../utils/messagingOtp');
 
 const router = express.Router();
 
@@ -105,10 +106,11 @@ router.post('/:userId', authMiddleware, upload.single('media'), async (req, res)
 
     const id = uuidv4();
     const now = Date.now();
+    const isVanish = req.body.isVanish === 'true' || req.body.isVanish === true ? 1 : 0;
     db.prepare(`
-      INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_read, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?)
-    `).run(id, req.userId, peerId, content, mediaUrl, mediaType, replyToId, now);
+      INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_vanish, is_read, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?)
+    `).run(id, req.userId, peerId, content, mediaUrl, mediaType, replyToId, isVanish, now);
 
     const message = db.prepare(`
       SELECT m.*,
@@ -137,6 +139,17 @@ router.post('/:userId', authMiddleware, upload.single('media'), async (req, res)
       entityId: req.userId,
       message: `${actor.name} sent you a message: "${(content || 'Media').slice(0, 40)}"`
     });
+
+    // Smart Offline Digest Alert if peer is offline and has Close Friend relation
+    if (!peerSockets || peerSockets.size === 0) {
+      const isCloseFriend = db.prepare(`SELECT 1 FROM user_relations WHERE user_id = ? AND target_id = ? AND type = 'close_friend'`).get(peerId, req.userId);
+      const peer = db.prepare('SELECT phone, telegram_chat_id FROM users WHERE id = ?').get(peerId);
+      if (isCloseFriend && peer) {
+        const alertTxt = `Bondly Alert: ${actor.name} sent you a message while you were offline.`;
+        if (peer.telegram_chat_id) sendTelegramMessage(peer.telegram_chat_id, alertTxt).catch(() => {});
+        else if (peer.phone) sendWhatsAppMessage(peer.phone, alertTxt).catch(() => {});
+      }
+    }
 
     res.status(201).json({ message });
   } catch (err) {
@@ -199,6 +212,18 @@ router.post('/:messageId/forward', authMiddleware, (req, res) => {
   }
 
   res.status(201).json({ message: forwarded });
+});
+
+// Clear vanish messages on chat exit
+router.post('/vanish/clear/:userId', authMiddleware, (req, res) => {
+  const peerId = req.params.userId;
+  db.prepare(`
+    DELETE FROM messages
+    WHERE is_vanish = 1
+      AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
+  `).run(req.userId, peerId, peerId, req.userId);
+  emitToPair(req, req.userId, peerId, 'message:vanish_cleared', { by: req.userId });
+  res.json({ ok: true });
 });
 
 // Clear entire chat for current user only
