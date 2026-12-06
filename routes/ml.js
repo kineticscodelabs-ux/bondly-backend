@@ -6,7 +6,8 @@ const {
   getOrCreateUserMlProfile,
   ingestTelemetryBatch,
   formatProfileSummary,
-  getAbExperimentMetrics
+  getAbExperimentMetrics,
+  trainUserActionWeights
 } = require('../utils/mlEngine');
 
 const router = express.Router();
@@ -92,6 +93,14 @@ router.post('/reset', authMiddleware, (req, res) => {
   const summary = formatProfileSummary(updated);
   req.app.get('io')?.to(`user:${req.userId}`).emit('ml:profile_updated', summary);
   res.json({ profile: summary });
+});
+
+router.post('/train', authMiddleware, (req, res) => {
+  const result = trainUserActionWeights(req.userId);
+  const updated = getOrCreateUserMlProfile(req.userId);
+  const summary = formatProfileSummary(updated);
+  req.app.get('io')?.to(`user:${req.userId}`).emit('ml:profile_updated', summary);
+  res.json({ ...result, profile: summary });
 });
 
 router.get('/experiments', authMiddleware, (req, res) => {

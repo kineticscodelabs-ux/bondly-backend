@@ -113,25 +113,147 @@ function classifyContent(text = '', category = 'post') {
   return { topics, mood: bestMood, energyScore, arousalScore, pace };
 }
 
+const DEFAULT_ACTION_WEIGHTS = { wWatch: 5.0, wDmShare: 4.5, wComment: 3.2, wLike: 1.2, wSkip: 4.2 };
+const EMBEDDING_DIM = 64;
+
+function fnv1aHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function normalizeVector(vec) {
+  let norm = 0;
+  for (let i = 0; i < vec.length; i++) norm += vec[i] * vec[i];
+  norm = Math.sqrt(norm);
+  if (norm === 0) return vec;
+  return vec.map((v) => Number((v / norm).toFixed(5)));
+}
+
+function computeDenseEmbedding(text = '', dim = EMBEDDING_DIM) {
+  const vec = new Array(dim).fill(0);
+  const tokens = String(text || '').toLowerCase().replace(/[^a-z0-9\s#@]/g, ' ').split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return vec;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const idx = fnv1aHash(t) % dim;
+    const sign = (fnv1aHash(t + '_s') & 1) ? 1 : -1;
+    vec[idx] += sign * 1.0;
+
+    if (i < tokens.length - 1) {
+      const bg = `${t}_${tokens[i + 1]}`;
+      const bIdx = fnv1aHash(bg) % dim;
+      const bSign = (fnv1aHash(bg + '_s') & 1) ? 1 : -1;
+      vec[bIdx] += bSign * 0.7;
+    }
+  }
+  return normalizeVector(vec);
+}
+
+function cosineSim(vecA, vecB) {
+  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) return 0;
+  let dot = 0;
+  for (let i = 0; i < vecA.length; i++) dot += vecA[i] * vecB[i];
+  return Number(Math.max(-1, Math.min(1, dot)).toFixed(4));
+}
+
+async function enrichPostMultimodalAsync(post) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key || !post || !post.id) return;
+
+  try {
+    let visionInfo = null;
+    if (post.media_type === 'image' && post.media_url && post.media_url.startsWith('http')) {
+      const imgRes = await fetch(post.media_url);
+      if (imgRes.ok) {
+        const buf = Buffer.from(await imgRes.arrayBuffer());
+        const mime = imgRes.headers.get('content-type') || 'image/jpeg';
+        const prompt = 'Analyze this social post image. Return strictly JSON: {"topics":["topic1","topic2"],"mood":"chill|hyped|funny|deep|focus|inspire","arousalScore":0.5,"visualSummary":"short 6 word description"}';
+        const gRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{
+                parts: [
+                  { text: prompt },
+                  { inlineData: { mimeType: mime, data: buf.toString('base64') } }
+                ]
+              }]
+            })
+          }
+        );
+        const gData = await gRes.json();
+        const rawText = gData.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) visionInfo = JSON.parse(jsonMatch[0]);
+      }
+    }
+
+    const combinedText = [post.content || '', visionInfo?.visualSummary || '', ...(visionInfo?.topics || [])].filter(Boolean).join(' ');
+    let embedding = computeDenseEmbedding(combinedText);
+    if (combinedText.trim()) {
+      const eRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${key}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: { parts: [{ text: combinedText.slice(0, 1000) }] } })
+        }
+      );
+      const eData = await eRes.json();
+      if (Array.isArray(eData.embedding?.values) && eData.embedding.values.length > 0) {
+        embedding = eData.embedding.values;
+      }
+    }
+
+    const existing = getOrCreatePostMeta(post);
+    const mergedTopics = visionInfo?.topics?.length ? [...new Set([...visionInfo.topics, ...existing.topics])].slice(0, 4) : existing.topics;
+    const mergedMood = ALL_MOODS.includes(visionInfo?.mood) ? visionInfo.mood : existing.mood;
+    const mergedArousal = visionInfo?.arousalScore !== undefined ? Number(visionInfo.arousalScore) : existing.arousalScore;
+
+    db.prepare(`
+      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, embedding_json, computed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(post.id, JSON.stringify(mergedTopics), mergedMood, existing.energyScore, mergedArousal, existing.pace, JSON.stringify(embedding), Date.now());
+  } catch {
+    // Non-blocking multimodal enrichment
+  }
+}
+
 function getOrCreatePostMeta(post) {
   if (!post || !post.id) {
-    return { topics: ['general'], mood: 'chill', energyScore: 0.5, arousalScore: 0.3, pace: 'medium' };
+    return { topics: ['general'], mood: 'chill', energyScore: 0.5, arousalScore: 0.3, pace: 'medium', embedding: [] };
   }
   const existing = db.prepare('SELECT * FROM post_ml_metadata WHERE post_id = ?').get(post.id);
   if (existing && existing.arousal_score !== undefined && existing.pace) {
+    let embedding = safeParseJson(existing.embedding_json, []);
+    if (!Array.isArray(embedding) || embedding.length === 0) {
+      embedding = computeDenseEmbedding(post.content || '');
+      try {
+        db.prepare('UPDATE post_ml_metadata SET embedding_json = ? WHERE post_id = ?').run(JSON.stringify(embedding), post.id);
+      } catch {}
+    }
     return {
       topics: safeParseJson(existing.topics_json, ['general']),
       mood: existing.mood || 'chill',
       energyScore: Number(existing.energy_score || 0.5),
       arousalScore: Number(existing.arousal_score || 0.4),
-      pace: existing.pace || 'medium'
+      pace: existing.pace || 'medium',
+      embedding
     };
   }
   const computed = classifyContent(post.content || '', post.category || 'post');
+  const embedding = computeDenseEmbedding(`${post.content || ''} ${computed.topics.join(' ')} ${computed.mood}`);
   try {
     db.prepare(`
-      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, computed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, embedding_json, computed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       post.id,
       JSON.stringify(computed.topics),
@@ -139,10 +261,11 @@ function getOrCreatePostMeta(post) {
       computed.energyScore,
       computed.arousalScore,
       computed.pace,
+      JSON.stringify(embedding),
       Date.now()
     );
   } catch {}
-  return computed;
+  return { ...computed, embedding };
 }
 
 function getTimeOfDayMoodPrior() {
@@ -208,9 +331,71 @@ function getOrCreateUserMlProfile(userId) {
     rlState: safeParseJson(row.rl_state_json, { sessionCount: 1, habitStability: 0.5, moodTransitions: {} }),
     frustrationThreshold: Number(row.frustration_threshold || 0.72),
     abVariant: row.ab_variant || 'control',
+    userEmbedding: safeParseJson(row.user_embedding_json, []),
+    actionWeights: safeParseJson(row.action_weights_json, DEFAULT_ACTION_WEIGHTS),
+    modelVersion: Number(row.model_version || 1),
     lastLearnedAt: Number(row.last_learned_at || now),
     updatedAt: Number(row.updated_at || now)
   };
+}
+
+// Online Stochastic Gradient Descent (SGD) Weight Trainer
+function trainUserActionWeights(userId) {
+  const profile = getOrCreateUserMlProfile(userId);
+  const events = db.prepare(`
+    SELECT event_type, entity_id, dwell_ms, watch_pct
+    FROM user_telemetry_events
+    WHERE user_id = ? AND entity_id != ''
+    ORDER BY created_at DESC
+    LIMIT 60
+  `).all(userId);
+
+  if (events.length < 3) {
+    return { weights: profile.actionWeights, modelVersion: profile.modelVersion, trainedOn: 0 };
+  }
+
+  const w = { ...DEFAULT_ACTION_WEIGHTS, ...(profile.actionWeights || {}) };
+  const lr = 0.08;
+  const clamp = (val) => Number(Math.max(0.4, Math.min(8.5, val)).toFixed(3));
+
+  for (const evt of events) {
+    const isPositive =
+      ['vibe_replay', 'share', 'dm_share', 'save', 'comment', 'reaction', 'video_unmute', 'image_zoom', 'caption_expand'].includes(evt.event_type) ||
+      (evt.event_type === 'dwell' && evt.dwell_ms >= 3500) ||
+      (evt.event_type === 'vibe_watch' && evt.watch_pct >= 65);
+    const isNegative =
+      ['fast_swipe', 'skip', 'not_interested', 'comment_hesitation'].includes(evt.event_type) ||
+      (evt.event_type === 'dwell' && evt.dwell_ms > 0 && evt.dwell_ms < 1300);
+
+    if (!isPositive && !isNegative) continue;
+    const y = isPositive ? 1 : 0;
+
+    // Feature vector proxy from event type
+    const fWatch = (evt.dwell_ms >= 3500 || evt.watch_pct >= 65 || evt.event_type === 'vibe_replay') ? 1 : 0.2;
+    const fDmShare = (evt.event_type === 'dm_share' || evt.event_type === 'share') ? 1 : 0.1;
+    const fComment = evt.event_type === 'comment' ? 1 : 0.1;
+    const fLike = evt.event_type === 'reaction' ? 1 : 0.1;
+    const fSkip = isNegative ? 1 : 0.05;
+
+    const z = (w.wWatch * fWatch + w.wDmShare * fDmShare + w.wComment * fComment + w.wLike * fLike - w.wSkip * fSkip) / 10;
+    const pred = sigmoid(z);
+    const err = y - pred; // gradient direction
+
+    w.wWatch = clamp(w.wWatch + lr * err * fWatch);
+    w.wDmShare = clamp(w.wDmShare + lr * err * fDmShare);
+    w.wComment = clamp(w.wComment + lr * err * fComment);
+    w.wLike = clamp(w.wLike + lr * err * fLike);
+    w.wSkip = clamp(w.wSkip - lr * err * fSkip);
+  }
+
+  const nextVersion = profile.modelVersion + 1;
+  db.prepare(`
+    UPDATE user_ml_profiles
+    SET action_weights_json = ?, model_version = ?, updated_at = ?
+    WHERE user_id = ?
+  `).run(JSON.stringify(w), nextVersion, Date.now(), userId);
+
+  return { weights: w, modelVersion: nextVersion, trainedOn: events.length };
 }
 
 function applyDecay(weightMap, decayFactor) {
@@ -316,6 +501,7 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
   let velCount = 0;
   let skipCount = 0;
   let viewLikeCount = 0;
+  let userEmb = Array.isArray(profile.userEmbedding) ? [...profile.userEmbedding] : [];
 
   for (const raw of events.slice(0, 40)) {
     const eventType = String(raw.event_type || 'view').slice(0, 32);
@@ -368,6 +554,16 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
         const pMeta = getOrCreatePostMeta(postRow);
         if (topics.length === 0) topics = pMeta.topics;
         if (!postMood) postMood = pMeta.mood;
+        if (Array.isArray(pMeta.embedding) && pMeta.embedding.length > 0 && Math.abs(delta) >= 0.8) {
+          if (userEmb.length !== pMeta.embedding.length) {
+            userEmb = new Array(pMeta.embedding.length).fill(0);
+          }
+          const sign = delta > 0 ? 1 : -0.4;
+          for (let i = 0; i < userEmb.length; i++) {
+            userEmb[i] = userEmb[i] * 0.88 + pMeta.embedding[i] * 0.12 * sign;
+          }
+          userEmb = normalizeVector(userEmb);
+        }
       }
     } else if (entityType === 'search' && meta.query) {
       const qClass = classifyContent(meta.query, 'post');
@@ -481,6 +677,7 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
         total_signals = ?,
         rl_state_json = ?,
         frustration_threshold = ?,
+        user_embedding_json = ?,
         last_learned_at = ?,
         updated_at = ?
     WHERE user_id = ?
@@ -496,10 +693,16 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
     totalSignals,
     JSON.stringify(rlState),
     nextFrustrationThresh,
+    JSON.stringify(userEmb),
     now,
     now,
     userId
   );
+
+  // Auto-run Online SGD weight trainer every 8 signals
+  if (Math.floor(totalSignals / 8) > Math.floor(profile.totalSignals / 8)) {
+    trainUserActionWeights(userId);
+  }
 
   const updated = getOrCreateUserMlProfile(userId);
   if (io) {
@@ -628,6 +831,9 @@ function formatProfileSummary(profile) {
     abVariant: profile.abVariant,
     rlHabitScore: Math.round((profile.rlState?.habitStability || 0.5) * 100),
     sessionCount: profile.rlState?.sessionCount || 1,
+    actionWeights: profile.actionWeights,
+    modelVersion: profile.modelVersion,
+    embeddingDims: Array.isArray(profile.userEmbedding) ? profile.userEmbedding.length : 0,
     frustrationScore,
     frustrationThreshold: profile.frustrationThreshold,
     nearBreakingPoint,
@@ -731,8 +937,13 @@ function rankPostsForUser(userId, posts, options = {}) {
     const pLike = sigmoid((velocity * 0.2 + creatorAffinity * 0.2) - 0.2);
     const pSkip = sigmoid((suppressedPenalty * 0.4 + (meta.topics[0] === 'general' && !moodMatched ? 0.6 : -0.4)) - 0.3);
 
-    // Multi-action weighted score: Score = w1*P(watch) + w2*P(dm_share) + w3*P(comment) + w4*P(like) - w5*P(skip)
-    let actionScore = 5.0 * pWatch + 4.5 * pDmShare + 3.2 * pComment + 1.2 * pLike - 4.2 * pSkip;
+    // Multi-action weighted score using user's SGD-learned weights
+    const aw = profile.actionWeights || DEFAULT_ACTION_WEIGHTS;
+    let actionScore = (aw.wWatch || 5.0) * pWatch + (aw.wDmShare || 4.5) * pDmShare + (aw.wComment || 3.2) * pComment + (aw.wLike || 1.2) * pLike - (aw.wSkip || 4.2) * pSkip;
+
+    // Dense Vector Cosine Similarity (User Embedding vs Post Embedding)
+    const vectorSim = cosineSim(profile.userEmbedding, meta.embedding);
+    const vectorBoost = vectorSim * 4.5;
 
     // Context & Device Signals (Late night chill / Wi-Fi HD video)
     let contextBoost = 0;
@@ -791,7 +1002,7 @@ function rankPostsForUser(userId, posts, options = {}) {
       : 0;
 
     const totalScore = profile.personalizationEnabled
-      ? actionScore + topicAffinity * 1.1 + creatorAffinity * 1.0 + contextBoost + dopamineBoost + velocity * 0.9 + explorationBoost + cohortBoost + proximityBoost + heatingBoost + stabilityBoost + variantBoost - suppressedPenalty
+      ? actionScore + vectorBoost + topicAffinity * 1.1 + creatorAffinity * 1.0 + contextBoost + dopamineBoost + velocity * 0.9 + explorationBoost + cohortBoost + proximityBoost + heatingBoost + stabilityBoost + variantBoost - suppressedPenalty
       : velocity * 1.5 + (isCf ? 4 : isFollowing ? 2 : 0) + heatingBoost;
 
     const matchPct = Math.max(64, Math.min(99, Math.round(68 + Math.tanh(totalScore / 15) * 31)));
@@ -831,6 +1042,7 @@ function rankPostsForUser(userId, posts, options = {}) {
         pace: meta.pace,
         pWatch: Number(pWatch.toFixed(2)),
         pDmShare: Number(pDmShare.toFixed(2)),
+        vectorSim,
         isExploration,
         doomScrollGuard,
         cohortPredicted,
@@ -1206,5 +1418,9 @@ module.exports = {
   rankLiveStreamsForUser,
   getSmartRepliesForUser,
   getCreatorDataAnalysis,
-  getAbExperimentMetrics
+  getAbExperimentMetrics,
+  enrichPostMultimodalAsync,
+  trainUserActionWeights,
+  computeDenseEmbedding,
+  cosineSim
 };

@@ -7,7 +7,7 @@ const { hydratePost, createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncPostToPg, deletePostFromPg } = require('../utils/pgSync');
 const { analyzeTextSafety } = require('./ai');
-const { rankPostsForUser, ingestTelemetryBatch } = require('../utils/mlEngine');
+const { rankPostsForUser, ingestTelemetryBatch, getOrCreatePostMeta, enrichPostMultimodalAsync } = require('../utils/mlEngine');
 
 const router = express.Router();
 
@@ -211,6 +211,8 @@ router.post(
       );
 
       const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+      getOrCreatePostMeta(rawPost);
+      enrichPostMultimodalAsync(rawPost);
       syncPostToPg(rawPost);
       const post = hydratePost(rawPost, req.userId);
       if ((!scheduledAt || scheduledAt <= now) && !isTrial) {
