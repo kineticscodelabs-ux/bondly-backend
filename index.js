@@ -35,6 +35,8 @@ const analyticsRoutes = require('./routes/analytics');
 const phase2Routes = require('./routes/phase2');
 const phase3Routes = require('./routes/phase3');
 const mlRoutes = require('./routes/ml');
+const pushRoutes = require('./routes/push');
+const { sendCallPushToUser } = require('./utils/webPush');
 
 const app = express();
 app.disable('x-powered-by');
@@ -125,6 +127,7 @@ app.use('/api/analytics', analyticsRoutes);
 app.use('/api/phase2', phase2Routes);
 app.use('/api/phase3', phase3Routes);
 app.use('/api/ml', mlRoutes);
+app.use('/api/push', pushRoutes);
 
 app.get('/', (req, res) => {
   res.json({
@@ -296,19 +299,27 @@ io.on('connection', (socket) => {
 
   socket.on('call:offer', ({ to, offer, callType, caller }) => {
     if (!to || isBlockedPair(userId, to)) return;
+    activeCalls.set(to, { peerId: userId, callType, status: 'incoming', offer, caller, updatedAt: Date.now() });
+    activeCalls.set(userId, { peerId: to, callType, status: 'calling', updatedAt: Date.now() });
     const targetSockets = onlineUsers.get(to);
     if (!targetSockets || targetSockets.size === 0) {
+      sendCallPushToUser(to, {
+        type: 'incoming_call',
+        callerId: userId,
+        callerName: caller?.name || 'Bondly User',
+        callerAvatar: caller?.avatar || '/icon.png',
+        callType: callType || 'audio'
+      }).catch(() => {});
+
       const peer = db.prepare('SELECT phone, telegram_chat_id FROM users WHERE id = ?').get(to);
       if (peer) {
         const { sendWhatsAppMessage, sendTelegramMessage } = require('./utils/messagingOtp');
-        const txt = `Bondly Missed ${callType === 'video' ? 'Video' : 'Voice'} Call from ${caller?.name || 'a friend'}.`;
+        const txt = `Bondly Incoming ${callType === 'video' ? 'Video' : 'Voice'} Call from ${caller?.name || 'a friend'}. Open Bondly to answer!`;
         if (peer.telegram_chat_id) sendTelegramMessage(peer.telegram_chat_id, txt).catch(() => {});
         else if (peer.phone) sendWhatsAppMessage(peer.phone, txt).catch(() => {});
       }
       return;
     }
-    activeCalls.set(to, { peerId: userId, callType, status: 'incoming', offer, caller, updatedAt: Date.now() });
-    activeCalls.set(userId, { peerId: to, callType, status: 'calling', updatedAt: Date.now() });
     emitToUser(to, 'call:incoming', {
       from: userId,
       offer,
