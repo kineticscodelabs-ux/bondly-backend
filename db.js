@@ -495,7 +495,9 @@ for (const col of [
   "ALTER TABLE user_ml_profiles ADD COLUMN user_vec_neural_768 TEXT DEFAULT '[]'",
   'ALTER TABLE user_ml_profiles ADD COLUMN action_weights_json TEXT DEFAULT \'{"wWatch":5.0,"wDmShare":4.5,"wComment":3.2,"wLike":1.2,"wSkip":4.2}\'',
   'ALTER TABLE user_ml_profiles ADD COLUMN model_version INTEGER DEFAULT 1',
-  'ALTER TABLE posts ADD COLUMN boost_factor REAL DEFAULT 1.0'
+  'ALTER TABLE posts ADD COLUMN boost_factor REAL DEFAULT 1.0',
+  'ALTER TABLE posts ADD COLUMN is_pinned INTEGER DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN pin_order INTEGER DEFAULT 0'
 ]) {
   try { db.exec(col); } catch {}
 }

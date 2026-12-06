@@ -446,4 +446,24 @@ router.post('/:id/share', authMiddleware, (req, res) => {
   res.status(201).json({ post: sharedPost });
 });
 
+router.post('/reorder', authMiddleware, (req, res) => {
+  const orderedIds = Array.isArray(req.body.orderedIds) ? req.body.orderedIds : [];
+  const stmt = db.prepare('UPDATE posts SET pin_order = ? WHERE id = ? AND user_id = ?');
+  orderedIds.forEach((postId, idx) => {
+    stmt.run(idx + 1, postId, req.userId);
+  });
+  res.json({ ok: true });
+});
+
+router.post('/:id/pin', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.user_id !== req.userId) return res.status(403).json({ error: 'Only author can pin this post' });
+
+  const nextPinned = post.is_pinned ? 0 : 1;
+  db.prepare('UPDATE posts SET is_pinned = ? WHERE id = ?').run(nextPinned, post.id);
+  const updated = db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id);
+  res.json({ post: hydratePost(updated, req.userId) });
+});
+
 module.exports = router;

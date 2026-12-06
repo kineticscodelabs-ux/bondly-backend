@@ -71,7 +71,7 @@ router.get('/:id', authMiddleware, (req, res) => {
   const followingCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE follower_id = ?').get(user.id).c;
   const isFollowing = !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, user.id);
 
-  const rawPosts = db.prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at DESC').all(user.id);
+  const rawPosts = db.prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY is_pinned DESC, pin_order ASC, created_at DESC').all(user.id);
   const posts = rawPosts.map((p) => hydratePost(p, req.userId));
 
   res.json({
@@ -153,7 +153,42 @@ router.post('/:id/follow', authMiddleware, (req, res) => {
   }
 
   const followersCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?').get(targetId).c;
-  res.json({ isFollowing, followersCount });
+  const followingCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE follower_id = ?').get(req.userId).c;
+  res.json({ isFollowing, followersCount, followingCount });
+});
+
+router.get('/:id/followers', authMiddleware, (req, res) => {
+  const rows = db.prepare(`
+    SELECT u.id, u.name, u.username, u.avatar, u.bio
+    FROM follows f
+    JOIN users u ON u.id = f.follower_id
+    WHERE f.following_id = ?
+    ORDER BY f.created_at DESC
+  `).all(req.params.id);
+
+  const myFollowing = new Set(
+    db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
+  );
+  res.json({
+    users: rows.map((u) => ({ ...u, isFollowing: myFollowing.has(u.id), followsMe: true }))
+  });
+});
+
+router.get('/:id/following', authMiddleware, (req, res) => {
+  const rows = db.prepare(`
+    SELECT u.id, u.name, u.username, u.avatar, u.bio
+    FROM follows f
+    JOIN users u ON u.id = f.following_id
+    WHERE f.follower_id = ?
+    ORDER BY f.created_at DESC
+  `).all(req.params.id);
+
+  const myFollowing = new Set(
+    db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
+  );
+  res.json({
+    users: rows.map((u) => ({ ...u, isFollowing: myFollowing.has(u.id) }))
+  });
 });
 
 module.exports = router;
