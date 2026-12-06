@@ -356,7 +356,8 @@ async function syncAllToPg() {
         `INSERT INTO bondly_messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_read, edited_at, is_forwarded, deleted_for_sender, deleted_for_receiver, deleted_for_everyone, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
          ON CONFLICT (id) DO UPDATE SET
-           content = EXCLUDED.content, reaction = EXCLUDED.reaction, is_read = EXCLUDED.is_read,
+           content = EXCLUDED.content, media_url = EXCLUDED.media_url, media_type = EXCLUDED.media_type,
+           reaction = EXCLUDED.reaction, is_read = EXCLUDED.is_read,
            edited_at = EXCLUDED.edited_at, deleted_for_sender = EXCLUDED.deleted_for_sender,
            deleted_for_receiver = EXCLUDED.deleted_for_receiver, deleted_for_everyone = EXCLUDED.deleted_for_everyone`,
         [
@@ -719,12 +720,58 @@ async function wipeAllAppDataFromPg() {
   return { pgWiped: true };
 }
 
+async function deleteMessageFromPg(messageId) {
+  const p = getSqlPool();
+  if (!p || !messageId) return;
+  try {
+    await p.query('DELETE FROM bondly_messages WHERE id = $1', [messageId]);
+  } catch (err) {
+    console.error('[Neon/PG] deleteMessage error:', err.message);
+  }
+}
+
+async function syncMessageToPg(m) {
+  const p = getSqlPool();
+  if (!p || !m) return;
+  try {
+    await p.query(
+      `INSERT INTO bondly_messages (id, sender_id, receiver_id, content, media_url, media_type, reply_to_id, reaction, is_read, edited_at, is_forwarded, deleted_for_sender, deleted_for_receiver, deleted_for_everyone, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       ON CONFLICT (id) DO UPDATE SET
+         content = EXCLUDED.content, media_url = EXCLUDED.media_url, media_type = EXCLUDED.media_type,
+         reaction = EXCLUDED.reaction, is_read = EXCLUDED.is_read,
+         edited_at = EXCLUDED.edited_at, deleted_for_sender = EXCLUDED.deleted_for_sender,
+         deleted_for_receiver = EXCLUDED.deleted_for_receiver, deleted_for_everyone = EXCLUDED.deleted_for_everyone`,
+      [
+        m.id, m.sender_id, m.receiver_id, m.content || '', m.media_url || '', m.media_type || '',
+        m.reply_to_id || null, m.reaction || '', m.is_read ? 1 : 0, m.edited_at || null,
+        m.is_forwarded ? 1 : 0, m.deleted_for_sender ? 1 : 0, m.deleted_for_receiver ? 1 : 0,
+        m.deleted_for_everyone ? 1 : 0, m.created_at
+      ]
+    );
+  } catch (err) {
+    console.error('[Neon/PG] syncMessage error:', err.message);
+  }
+}
+
+async function clearChatInPg(userId, peerId) {
+  const p = getSqlPool();
+  if (!p) return;
+  try {
+    await p.query('UPDATE bondly_messages SET deleted_for_sender = 1 WHERE sender_id = $1 AND receiver_id = $2', [userId, peerId]);
+    await p.query('UPDATE bondly_messages SET deleted_for_receiver = 1 WHERE sender_id = $1 AND receiver_id = $2', [peerId, userId]);
+  } catch {}
+}
+
 module.exports = {
   getSqlPool,
   initCloudSql,
   syncUserToPg,
   syncPostToPg,
   deletePostFromPg,
+  deleteMessageFromPg,
+  syncMessageToPg,
+  clearChatInPg,
   syncAllToPg,
   schedulePgSync,
   syncBaileysAuthToPg,

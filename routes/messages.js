@@ -6,6 +6,7 @@ const { upload } = require('../middleware/upload');
 const { createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { sendWhatsAppMessage, sendTelegramMessage } = require('../utils/messagingOtp');
+const { deleteMessageFromPg, syncMessageToPg, clearChatInPg } = require('../utils/pgSync');
 
 const router = express.Router();
 
@@ -265,6 +266,7 @@ router.delete('/clear/:userId', authMiddleware, (req, res) => {
     UPDATE messages SET deleted_for_receiver = 1
     WHERE sender_id = ? AND receiver_id = ?
   `).run(peerId, req.userId);
+  clearChatInPg(req.userId, peerId);
 
   res.json({ ok: true });
 });
@@ -285,6 +287,8 @@ router.delete('/:messageId', authMiddleware, (req, res) => {
     } else {
       db.prepare('UPDATE messages SET deleted_for_receiver = 1 WHERE id = ?').run(msg.id);
     }
+    const updatedMe = db.prepare('SELECT * FROM messages WHERE id = ?').get(msg.id);
+    syncMessageToPg(updatedMe);
     return res.json({ ok: true, mode: 'me', messageId: msg.id });
   }
 
@@ -294,6 +298,7 @@ router.delete('/:messageId', authMiddleware, (req, res) => {
 
   if (mode === 'unsend') {
     db.prepare('DELETE FROM messages WHERE id = ?').run(msg.id);
+    deleteMessageFromPg(msg.id);
     emitToPair(req, msg.sender_id, msg.receiver_id, 'message:deleted', { messageId: msg.id });
     return res.json({ ok: true, mode: 'unsend', messageId: msg.id });
   }
@@ -305,6 +310,7 @@ router.delete('/:messageId', authMiddleware, (req, res) => {
   `).run(msg.id);
 
   const updated = db.prepare('SELECT * FROM messages WHERE id = ?').get(msg.id);
+  syncMessageToPg(updated);
   emitToPair(req, msg.sender_id, msg.receiver_id, 'message:updated', updated);
   res.json({ ok: true, mode: 'everyone', message: updated });
 });
