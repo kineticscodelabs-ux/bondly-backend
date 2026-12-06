@@ -140,28 +140,42 @@ router.post('/:userId', authMiddleware, upload.single('media'), async (req, res)
     }
 
     const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
-    createNotification(io, onlineUsers, {
-      userId: peerId,
-      actorId: req.userId,
-      type: 'message',
-      entityId: req.userId,
-      message: `${actor.name} sent you a message: "${(content || 'Media').slice(0, 40)}"`
-    });
+    const actorName = actor?.name || 'Someone';
+
+    try {
+      createNotification(io, onlineUsers, {
+        userId: peerId,
+        actorId: req.userId,
+        type: 'message',
+        entityId: req.userId,
+        message: `${actorName} sent you a message: "${(content || 'Media').slice(0, 40)}"`
+      });
+    } catch (notifErr) {
+      console.error('Message notification error:', notifErr);
+    }
 
     // Smart Offline Digest Alert if peer is offline and has Close Friend relation
-    if (!peerSockets || peerSockets.size === 0) {
-      const isCloseFriend = db.prepare(`SELECT 1 FROM user_relations WHERE user_id = ? AND target_id = ? AND type = 'close_friend'`).get(peerId, req.userId);
-      const peer = db.prepare('SELECT phone, telegram_chat_id FROM users WHERE id = ?').get(peerId);
-      if (isCloseFriend && peer) {
-        const alertTxt = `Bondly Alert: ${actor.name} sent you a message while you were offline.`;
-        if (peer.telegram_chat_id) sendTelegramMessage(peer.telegram_chat_id, alertTxt).catch(() => {});
-        else if (peer.phone) sendWhatsAppMessage(peer.phone, alertTxt).catch(() => {});
+    try {
+      if (!peerSockets || peerSockets.size === 0) {
+        const isCloseFriend = db.prepare(`SELECT 1 FROM user_relations WHERE user_id = ? AND target_id = ? AND type = 'close_friend'`).get(peerId, req.userId);
+        const peer = db.prepare('SELECT phone, telegram_chat_id FROM users WHERE id = ?').get(peerId);
+        if (isCloseFriend && peer) {
+          const alertTxt = `Bondly Alert: ${actorName} sent you a message while you were offline.`;
+          if (peer.telegram_chat_id && typeof sendTelegramMessage === 'function') {
+            sendTelegramMessage(peer.telegram_chat_id, alertTxt).catch(() => {});
+          } else if (peer.phone && typeof sendWhatsAppMessage === 'function') {
+            sendWhatsAppMessage(peer.phone, alertTxt).catch(() => {});
+          }
+        }
       }
+    } catch (alertErr) {
+      console.error('Offline alert error:', alertErr);
     }
 
     res.status(201).json({ message });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to send message' });
+    console.error('Send message error:', err);
+    res.status(500).json({ error: err?.message || 'Failed to send message' });
   }
 });
 
