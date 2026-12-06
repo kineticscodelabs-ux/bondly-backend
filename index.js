@@ -256,6 +256,9 @@ function emitToUser(userId, event, data) {
   }
 }
 
+// Map<userId, { peerId, callType, status, offer, caller, updatedAt }>
+const activeCalls = new Map();
+
 io.on('connection', (socket) => {
   const userId = socket.userId;
   if (!onlineUsers.has(userId)) {
@@ -264,6 +267,17 @@ io.on('connection', (socket) => {
   onlineUsers.get(userId).add(socket.id);
 
   io.emit('presence:update', Array.from(onlineUsers.keys()));
+
+  // Restore incoming call notification if user refreshed while ringing
+  const pendingCall = activeCalls.get(userId);
+  if (pendingCall && Date.now() - pendingCall.updatedAt < 120000 && pendingCall.status === 'incoming') {
+    socket.emit('call:incoming', {
+      from: pendingCall.peerId,
+      offer: pendingCall.offer,
+      callType: pendingCall.callType,
+      caller: pendingCall.caller
+    });
+  }
 
   socket.on('typing:start', ({ to }) => {
     emitToUser(to, 'typing:start', { from: userId });
@@ -291,6 +305,8 @@ io.on('connection', (socket) => {
       }
       return;
     }
+    activeCalls.set(to, { peerId: userId, callType, status: 'incoming', offer, caller, updatedAt: Date.now() });
+    activeCalls.set(userId, { peerId: to, callType, status: 'calling', updatedAt: Date.now() });
     emitToUser(to, 'call:incoming', {
       from: userId,
       offer,
@@ -300,6 +316,10 @@ io.on('connection', (socket) => {
   });
 
   socket.on('call:answer', ({ to, answer }) => {
+    const c1 = activeCalls.get(userId);
+    const c2 = activeCalls.get(to);
+    if (c1) activeCalls.set(userId, { ...c1, status: 'connected', updatedAt: Date.now() });
+    if (c2) activeCalls.set(to, { ...c2, status: 'connected', updatedAt: Date.now() });
     emitToUser(to, 'call:answered', { from: userId, answer });
   });
 
@@ -309,11 +329,35 @@ io.on('connection', (socket) => {
   });
 
   socket.on('call:reject', ({ to }) => {
+    activeCalls.delete(userId);
+    if (to) activeCalls.delete(to);
     emitToUser(to, 'call:rejected', { from: userId });
   });
 
   socket.on('call:end', ({ to }) => {
+    activeCalls.delete(userId);
+    if (to) activeCalls.delete(to);
     emitToUser(to, 'call:ended', { from: userId });
+  });
+
+  socket.on('call:rejoin', ({ to, callType }) => {
+    if (!to || isBlockedPair(userId, to)) return;
+    emitToUser(to, 'call:peer-rejoined', { from: userId, callType });
+  });
+
+  socket.on('call:raise-hand', ({ to, raised, name }) => {
+    if (!to) return;
+    emitToUser(to, 'call:raise-hand', { from: userId, raised: !!raised, name });
+  });
+
+  socket.on('call:reaction', ({ to, emoji, name }) => {
+    if (!to || !emoji) return;
+    emitToUser(to, 'call:reaction', { from: userId, emoji, name });
+  });
+
+  socket.on('call:invite', ({ to, callType, caller }) => {
+    if (!to || isBlockedPair(userId, to)) return;
+    emitToUser(to, 'call:invited', { from: userId, callType, caller });
   });
 
   // Phase 2: Group Rooms & Live Stream Real-Time Events
