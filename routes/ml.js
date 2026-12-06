@@ -5,7 +5,8 @@ const {
   ALL_MOODS,
   getOrCreateUserMlProfile,
   ingestTelemetryBatch,
-  formatProfileSummary
+  formatProfileSummary,
+  getAbExperimentMetrics
 } = require('../utils/mlEngine');
 
 const router = express.Router();
@@ -91,6 +92,24 @@ router.post('/reset', authMiddleware, (req, res) => {
   const summary = formatProfileSummary(updated);
   req.app.get('io')?.to(`user:${req.userId}`).emit('ml:profile_updated', summary);
   res.json({ profile: summary });
+});
+
+router.get('/experiments', authMiddleware, (req, res) => {
+  const profile = getOrCreateUserMlProfile(req.userId);
+  res.json({
+    myVariant: profile.abVariant,
+    experiments: getAbExperimentMetrics()
+  });
+});
+
+router.post('/boost/:postId', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT id, user_id, boost_factor FROM posts WHERE id = ?').get(req.params.postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.user_id !== req.userId) return res.status(403).json({ error: 'Only author can boost their post' });
+
+  const factor = Math.max(1.0, Math.min(3.0, Number(req.body.factor || 2.2)));
+  db.prepare('UPDATE posts SET boost_factor = ? WHERE id = ?').run(factor, post.id);
+  res.json({ ok: true, postId: post.id, boostFactor: factor });
 });
 
 module.exports = router;

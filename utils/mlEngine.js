@@ -167,14 +167,27 @@ function getOrCreateUserMlProfile(userId) {
     const priorMood = getTimeOfDayMoodPrior();
     defaultMoodScores[priorMood] += 0.8;
 
+    const variants = ['control', 'rl_retention', 'mindful_pacing'];
+    const abVariant = variants[Math.floor(Math.random() * variants.length)];
+
     db.prepare(`
       INSERT OR IGNORE INTO user_ml_profiles (
         user_id, topic_weights_json, creator_weights_json, mood_scores_json,
         suppressed_topics_json, active_mood, inferred_mood, dopamine_mode,
         avg_dwell_ms, avg_scroll_velocity, skip_rate, total_signals,
-        personalization_enabled, last_learned_at, updated_at
-      ) VALUES (?, ?, '{}', ?, '{}', 'auto', ?, 'balanced', 0, 0, 0, 0, 1, ?, ?)
-    `).run(userId, JSON.stringify(initialTopics), JSON.stringify(defaultMoodScores), priorMood, now, now);
+        personalization_enabled, rl_state_json, frustration_threshold, ab_variant,
+        last_learned_at, updated_at
+      ) VALUES (?, ?, '{}', ?, '{}', 'auto', ?, 'balanced', 0, 0, 0, 0, 1, ?, 0.72, ?, ?, ?)
+    `).run(
+      userId,
+      JSON.stringify(initialTopics),
+      JSON.stringify(defaultMoodScores),
+      priorMood,
+      JSON.stringify({ sessionCount: 1, habitStability: 0.5, moodTransitions: {} }),
+      abVariant,
+      now,
+      now
+    );
     row = db.prepare('SELECT * FROM user_ml_profiles WHERE user_id = ?').get(userId);
   }
 
@@ -192,6 +205,9 @@ function getOrCreateUserMlProfile(userId) {
     skipRate: Number(row.skip_rate || 0),
     totalSignals: Number(row.total_signals || 0),
     personalizationEnabled: row.personalization_enabled !== 0,
+    rlState: safeParseJson(row.rl_state_json, { sessionCount: 1, habitStability: 0.5, moodTransitions: {} }),
+    frustrationThreshold: Number(row.frustration_threshold || 0.72),
+    abVariant: row.ab_variant || 'control',
     lastLearnedAt: Number(row.last_learned_at || now),
     updatedAt: Number(row.updated_at || now)
   };
@@ -425,6 +441,32 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
     }
   }
 
+  // Long-Term RL Habit & Mood-Transition Q-Update
+  const rlState = {
+    sessionCount: Number(profile.rlState?.sessionCount || 1) + (hoursSinceLast > 0.5 ? 1 : 0),
+    habitStability: Number(
+      Math.max(
+        0.1,
+        Math.min(
+          0.99,
+          (profile.rlState?.habitStability || 0.5) * 0.8 + (1 - nextSkipRate) * 0.2
+        )
+      ).toFixed(3)
+    ),
+    moodTransitions: { ...(profile.rlState?.moodTransitions || {}) }
+  };
+  const prevMood = profile.inferredMood || timePrior;
+  if (prevMood !== inferredMood) {
+    const transKey = `${prevMood}->${inferredMood}`;
+    rlState.moodTransitions[transKey] = Number(
+      ((rlState.moodTransitions[transKey] || 0) + (1 - nextSkipRate)).toFixed(2)
+    );
+  }
+
+  const nextFrustrationThresh = Number(
+    Math.max(0.45, Math.min(0.9, profile.frustrationThreshold * 0.9 + (1 - nextSkipRate * 0.35) * 0.1)).toFixed(3)
+  );
+
   const totalSignals = profile.totalSignals + events.length;
   db.prepare(`
     UPDATE user_ml_profiles
@@ -437,6 +479,8 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
         avg_scroll_velocity = ?,
         skip_rate = ?,
         total_signals = ?,
+        rl_state_json = ?,
+        frustration_threshold = ?,
         last_learned_at = ?,
         updated_at = ?
     WHERE user_id = ?
@@ -450,6 +494,8 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
     nextAvgVel,
     nextSkipRate,
     totalSignals,
+    JSON.stringify(rlState),
+    nextFrustrationThresh,
     now,
     now,
     userId
@@ -460,6 +506,93 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
     io.to(`user:${userId}`).emit('ml:profile_updated', formatProfileSummary(updated));
   }
   return updated;
+}
+
+function computeFrustrationAndFatigue(sv, profile) {
+  const recent = sv.recentActions || [];
+  const last6 = recent.slice(-6);
+  let skips = 0;
+  for (const a of last6) {
+    if (a.eventType === 'fast_swipe' || a.eventType === 'skip' || a.eventType === 'not_interested' || a.eventType === 'comment_hesitation') {
+      skips += 1;
+    }
+  }
+  const frustrationScore = Number((last6.length > 0 ? skips / last6.length : profile.skipRate * 0.5).toFixed(2));
+  const nearBreakingPoint = frustrationScore >= (profile.frustrationThreshold || 0.72) * 0.85;
+
+  // Prefrontal Fatigue: >= 4 distinct emotional moods in rapid succession (< 30s)
+  const now = Date.now();
+  const rapid = recent.filter((a) => now - a.ts <= 30000 && a.postMood);
+  const distinctMoods = new Set(rapid.map((a) => a.postMood));
+  const prefrontalFatigue = distinctMoods.size >= 4;
+
+  return { frustrationScore, nearBreakingPoint, prefrontalFatigue };
+}
+
+function getLookalikeCohortTopics(userId, myTopics = {}) {
+  const myEntries = Object.entries(myTopics).filter(([, w]) => w > 0.2);
+  if (myEntries.length === 0) return {};
+  const myNorm = Math.sqrt(myEntries.reduce((s, [, w]) => s + w * w, 0));
+  if (myNorm === 0) return {};
+
+  const others = db.prepare('SELECT user_id, topic_weights_json FROM user_ml_profiles WHERE user_id != ? LIMIT 60').all(userId);
+  const cohortTopics = {};
+
+  for (const row of others) {
+    const vec = safeParseJson(row.topic_weights_json, {});
+    const entries = Object.entries(vec).filter(([, w]) => w > 0.2);
+    if (entries.length === 0) continue;
+    const otherNorm = Math.sqrt(entries.reduce((s, [, w]) => s + w * w, 0));
+    if (otherNorm === 0) continue;
+
+    let dot = 0;
+    for (const [t, w] of myEntries) {
+      if (vec[t]) dot += w * vec[t];
+    }
+    const sim = dot / (myNorm * otherNorm);
+    if (sim >= 0.4) {
+      for (const [t, w] of entries) {
+        if (!myTopics[t] || myTopics[t] < 0.8) {
+          cohortTopics[t] = Number(((cohortTopics[t] || 0) + w * sim).toFixed(2));
+        }
+      }
+    }
+  }
+  return cohortTopics;
+}
+
+function getLocalProximitySet(userId) {
+  const set = new Set();
+  try {
+    const me = db.prepare('SELECT location FROM users WHERE id = ?').get(userId);
+    const myCity = (me?.location || '').split(',')[0].trim().toLowerCase();
+    if (!myCity) return set;
+    const rows = db.prepare('SELECT id, location FROM users WHERE id != ?').all(userId);
+    for (const r of rows) {
+      const city = (r.location || '').split(',')[0].trim().toLowerCase();
+      if (city && city === myCity) set.add(r.id);
+    }
+  } catch {}
+  return set;
+}
+
+function getAbExperimentMetrics() {
+  const rows = db.prepare(`
+    SELECT ab_variant,
+           COUNT(*) AS users,
+           AVG(avg_dwell_ms) AS avgDwellMs,
+           AVG(skip_rate) AS avgSkipRate,
+           SUM(total_signals) AS totalSignals
+    FROM user_ml_profiles
+    GROUP BY ab_variant
+  `).all();
+  return rows.map((r) => ({
+    variant: r.ab_variant || 'control',
+    users: Number(r.users || 0),
+    avgDwellMs: Math.round(Number(r.avgDwellMs || 0)),
+    avgSkipRate: Number(Number(r.avgSkipRate || 0).toFixed(3)),
+    totalSignals: Number(r.totalSignals || 0)
+  }));
 }
 
 function formatProfileSummary(profile) {
@@ -476,6 +609,13 @@ function formatProfileSummary(profile) {
     .slice(0, 4)
     .map(([topic, weight]) => ({ topic, weight: Number(weight.toFixed(2)) }));
 
+  const { frustrationScore, nearBreakingPoint, prefrontalFatigue } = computeFrustrationAndFatigue(sv, profile);
+  const lookalikeMap = getLookalikeCohortTopics(profile.userId, profile.topicWeights);
+  const lookalikeTopics = Object.entries(lookalikeMap)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([topic, score]) => ({ topic, score }));
+
   const effectiveMood = profile.activeMood !== 'auto' ? profile.activeMood : profile.inferredMood;
   const doomScrollDetected = profile.skipRate > 0.55 || profile.avgScrollVelocity > 1700;
 
@@ -485,8 +625,16 @@ function formatProfileSummary(profile) {
     effectiveMood,
     dopamineMode: profile.dopamineMode,
     personalizationEnabled: profile.personalizationEnabled,
+    abVariant: profile.abVariant,
+    rlHabitScore: Math.round((profile.rlState?.habitStability || 0.5) * 100),
+    sessionCount: profile.rlState?.sessionCount || 1,
+    frustrationScore,
+    frustrationThreshold: profile.frustrationThreshold,
+    nearBreakingPoint,
+    prefrontalFatigue,
     topTopics,
     sessionTopics,
+    lookalikeTopics,
     moodScores: profile.moodScores,
     avgDwellMs: Math.round(profile.avgDwellMs),
     avgScrollVelocity: Math.round(profile.avgScrollVelocity),
@@ -536,6 +684,9 @@ function rankPostsForUser(userId, posts, options = {}) {
     db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(userId).map((r) => r.following_id)
   );
   const dmAffinityMap = getSocialAffinityMap(userId);
+  const localProximitySet = getLocalProximitySet(userId);
+  const lookalikeTopics = getLookalikeCohortTopics(userId, profile.topicWeights);
+  const { nearBreakingPoint, prefrontalFatigue } = computeFrustrationAndFatigue(sv, profile);
 
   // STAGE 1: Candidate Generation (Social Graph + Topic Retrieval + Fresh Velocity)
   const stage1Candidates = posts.slice(0, 150);
@@ -608,15 +759,54 @@ function rankPostsForUser(userId, posts, options = {}) {
     const isExploration = bestTopicW < 0.4 && (idx % 5 === 2);
     const explorationBoost = isExploration ? 2.8 : 0;
 
+    // Lookalike Cohort Prediction & Proximity Co-Location Boost
+    let cohortBoost = 0;
+    let cohortPredicted = false;
+    for (const t of meta.topics) {
+      if (lookalikeTopics[t]) {
+        cohortBoost += Math.min(3.5, lookalikeTopics[t] * 0.8);
+        cohortPredicted = true;
+      }
+    }
+    const proximityBoost = localProximitySet.has(post.user_id) ? 1.8 : 0;
+
+    // Transparent Manual "Heating" / Boost Knob
+    const boostFactor = Number(post.boost_factor || 1.0);
+    const isBoosted = boostFactor > 1.05;
+    const heatingBoost = isBoosted ? (boostFactor - 1.0) * 4.5 : 0;
+
+    // Prefrontal Fatigue Stabilization & Frustration Recovery Injection
+    let stabilityBoost = 0;
+    if (prefrontalFatigue && (meta.mood === 'chill' || meta.mood === 'inspire' || meta.pace === 'calm')) {
+      stabilityBoost += 4.0;
+    }
+    const isRecoveryPost = nearBreakingPoint && (isCf || bestTopicW >= 1.5);
+    if (isRecoveryPost) stabilityBoost += 5.5;
+
+    // A/B Variant subtle tuning
+    const variantBoost = profile.abVariant === 'rl_retention'
+      ? (profile.rlState?.habitStability || 0.5) * 2.0
+      : profile.abVariant === 'mindful_pacing' && meta.pace !== 'fast'
+      ? 1.5
+      : 0;
+
     const totalScore = profile.personalizationEnabled
-      ? actionScore + topicAffinity * 1.1 + creatorAffinity * 1.0 + contextBoost + dopamineBoost + velocity * 0.9 + explorationBoost - suppressedPenalty
-      : velocity * 1.5 + (isCf ? 4 : isFollowing ? 2 : 0);
+      ? actionScore + topicAffinity * 1.1 + creatorAffinity * 1.0 + contextBoost + dopamineBoost + velocity * 0.9 + explorationBoost + cohortBoost + proximityBoost + heatingBoost + stabilityBoost + variantBoost - suppressedPenalty
+      : velocity * 1.5 + (isCf ? 4 : isFollowing ? 2 : 0) + heatingBoost;
 
     const matchPct = Math.max(64, Math.min(99, Math.round(68 + Math.tanh(totalScore / 15) * 31)));
 
     let reason = `${matchPct}% Match`;
-    if (doomScrollGuard) {
+    if (isBoosted) {
+      reason = `🔥 Boosted · ${matchPct}% Match`;
+    } else if (isRecoveryPost) {
+      reason = `${matchPct}% Match · Frustration Recovery Pick`;
+    } else if (prefrontalFatigue && meta.pace === 'calm') {
+      reason = `${matchPct}% Match · Cognitive Calm`;
+    } else if (doomScrollGuard) {
       reason = `${matchPct}% Match · Mindful Mix (${isCf ? 'Close Friend' : meta.mood})`;
+    } else if (cohortPredicted && bestTopicW < 0.8) {
+      reason = `${matchPct}% Match · Lookalike Cohort Prediction`;
     } else if (moodMatched && bestTopic !== 'general') {
       reason = `${matchPct}% Match · ${effectiveMood} mood · ${bestTopic}`;
     } else if (isCf) {
@@ -642,7 +832,10 @@ function rankPostsForUser(userId, posts, options = {}) {
         pWatch: Number(pWatch.toFixed(2)),
         pDmShare: Number(pDmShare.toFixed(2)),
         isExploration,
-        doomScrollGuard
+        doomScrollGuard,
+        cohortPredicted,
+        isBoosted,
+        isRecoveryPost
       }
     };
   });
@@ -682,7 +875,9 @@ function rankPostsForUser(userId, posts, options = {}) {
       stage2Ranked: stage2Ranked.length,
       stage3Diversified: diversified.length,
       latencyMs,
-      sessionTopicsCount: Object.keys(sv.topicWeights).length
+      sessionTopicsCount: Object.keys(sv.topicWeights).length,
+      prefrontalFatigue,
+      nearBreakingPoint
     }
   };
 }
@@ -1010,5 +1205,6 @@ module.exports = {
   rankGroupsForUser,
   rankLiveStreamsForUser,
   getSmartRepliesForUser,
-  getCreatorDataAnalysis
+  getCreatorDataAnalysis,
+  getAbExperimentMetrics
 };

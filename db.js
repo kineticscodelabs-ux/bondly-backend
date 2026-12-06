@@ -480,10 +480,14 @@ db.exec(`
   );
 `);
 
-// Safe migrations for post_ml_metadata columns
+// Safe migrations for post_ml_metadata, user_ml_profiles, and posts columns
 for (const col of [
   'ALTER TABLE post_ml_metadata ADD COLUMN arousal_score REAL DEFAULT 0.4',
-  "ALTER TABLE post_ml_metadata ADD COLUMN pace TEXT DEFAULT 'medium'"
+  "ALTER TABLE post_ml_metadata ADD COLUMN pace TEXT DEFAULT 'medium'",
+  "ALTER TABLE user_ml_profiles ADD COLUMN rl_state_json TEXT DEFAULT '{}'",
+  'ALTER TABLE user_ml_profiles ADD COLUMN frustration_threshold REAL DEFAULT 0.72',
+  "ALTER TABLE user_ml_profiles ADD COLUMN ab_variant TEXT DEFAULT 'control'",
+  'ALTER TABLE posts ADD COLUMN boost_factor REAL DEFAULT 1.0'
 ]) {
   try { db.exec(col); } catch {}
 }
