@@ -88,7 +88,7 @@ const authLimiter = createRateLimiter({
 
 app.use('/api', apiLimiter);
 app.use('/api', (req, res, next) => {
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.path !== '/ml/telemetry') {
     res.on('finish', () => {
       if (res.statusCode < 400) schedulePgSync();
     });

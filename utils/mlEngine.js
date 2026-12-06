@@ -165,6 +165,9 @@ async function enrichPostMultimodalAsync(post) {
   const key = process.env.GEMINI_API_KEY;
   if (!key || !post || !post.id) return;
 
+  const visionModel = process.env.GEMINI_VISION_MODEL || 'gemini-2.0-flash';
+  const embedModel = process.env.GEMINI_EMBEDDING_MODEL || 'text-embedding-004';
+
   try {
     let visionInfo = null;
     if (post.media_type === 'image' && post.media_url && post.media_url.startsWith('http')) {
@@ -174,7 +177,7 @@ async function enrichPostMultimodalAsync(post) {
         const mime = imgRes.headers.get('content-type') || 'image/jpeg';
         const prompt = 'Analyze this social post image. Return strictly JSON: {"topics":["topic1","topic2"],"mood":"chill|hyped|funny|deep|focus|inspire","arousalScore":0.5,"visualSummary":"short 6 word description"}';
         const gRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${visionModel}:generateContent?key=${key}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -196,10 +199,11 @@ async function enrichPostMultimodalAsync(post) {
     }
 
     const combinedText = [post.content || '', visionInfo?.visualSummary || '', ...(visionInfo?.topics || [])].filter(Boolean).join(' ');
-    let embedding = computeDenseEmbedding(combinedText);
+    const vecHash64 = computeDenseEmbedding(combinedText, EMBEDDING_DIM);
+    let vecNeural768 = [];
     if (combinedText.trim()) {
       const eRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${key}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${embedModel}:embedContent?key=${key}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -208,7 +212,7 @@ async function enrichPostMultimodalAsync(post) {
       );
       const eData = await eRes.json();
       if (Array.isArray(eData.embedding?.values) && eData.embedding.values.length > 0) {
-        embedding = eData.embedding.values;
+        vecNeural768 = normalizeVector(eData.embedding.values);
       }
     }
 
@@ -218,9 +222,20 @@ async function enrichPostMultimodalAsync(post) {
     const mergedArousal = visionInfo?.arousalScore !== undefined ? Number(visionInfo.arousalScore) : existing.arousalScore;
 
     db.prepare(`
-      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, embedding_json, computed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(post.id, JSON.stringify(mergedTopics), mergedMood, existing.energyScore, mergedArousal, existing.pace, JSON.stringify(embedding), Date.now());
+      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, embedding_json, vec_hash_64, vec_neural_768, computed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      post.id,
+      JSON.stringify(mergedTopics),
+      mergedMood,
+      existing.energyScore,
+      mergedArousal,
+      existing.pace,
+      JSON.stringify(vecHash64),
+      JSON.stringify(vecHash64),
+      JSON.stringify(vecNeural768),
+      Date.now()
+    );
   } catch {
     // Non-blocking multimodal enrichment
   }
@@ -228,32 +243,34 @@ async function enrichPostMultimodalAsync(post) {
 
 function getOrCreatePostMeta(post) {
   if (!post || !post.id) {
-    return { topics: ['general'], mood: 'chill', energyScore: 0.5, arousalScore: 0.3, pace: 'medium', embedding: [] };
+    return { topics: ['general'], mood: 'chill', energyScore: 0.5, arousalScore: 0.3, pace: 'medium', vecHash64: [], vecNeural768: [] };
   }
   const existing = db.prepare('SELECT * FROM post_ml_metadata WHERE post_id = ?').get(post.id);
   if (existing && existing.arousal_score !== undefined && existing.pace) {
-    let embedding = safeParseJson(existing.embedding_json, []);
-    if (!Array.isArray(embedding) || embedding.length === 0) {
-      embedding = computeDenseEmbedding(post.content || '');
+    let vecHash64 = safeParseJson(existing.vec_hash_64, []);
+    if (!Array.isArray(vecHash64) || vecHash64.length !== EMBEDDING_DIM) {
+      vecHash64 = computeDenseEmbedding(post.content || '', EMBEDDING_DIM);
       try {
-        db.prepare('UPDATE post_ml_metadata SET embedding_json = ? WHERE post_id = ?').run(JSON.stringify(embedding), post.id);
+        db.prepare('UPDATE post_ml_metadata SET vec_hash_64 = ? WHERE post_id = ?').run(JSON.stringify(vecHash64), post.id);
       } catch {}
     }
+    const vecNeural768 = safeParseJson(existing.vec_neural_768, []);
     return {
       topics: safeParseJson(existing.topics_json, ['general']),
       mood: existing.mood || 'chill',
       energyScore: Number(existing.energy_score || 0.5),
       arousalScore: Number(existing.arousal_score || 0.4),
       pace: existing.pace || 'medium',
-      embedding
+      vecHash64,
+      vecNeural768: Array.isArray(vecNeural768) ? vecNeural768 : []
     };
   }
   const computed = classifyContent(post.content || '', post.category || 'post');
-  const embedding = computeDenseEmbedding(`${post.content || ''} ${computed.topics.join(' ')} ${computed.mood}`);
+  const vecHash64 = computeDenseEmbedding(`${post.content || ''} ${computed.topics.join(' ')} ${computed.mood}`, EMBEDDING_DIM);
   try {
     db.prepare(`
-      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, embedding_json, computed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO post_ml_metadata (post_id, topics_json, mood, energy_score, arousal_score, pace, embedding_json, vec_hash_64, vec_neural_768, computed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)
     `).run(
       post.id,
       JSON.stringify(computed.topics),
@@ -261,11 +278,12 @@ function getOrCreatePostMeta(post) {
       computed.energyScore,
       computed.arousalScore,
       computed.pace,
-      JSON.stringify(embedding),
+      JSON.stringify(vecHash64),
+      JSON.stringify(vecHash64),
       Date.now()
     );
   } catch {}
-  return { ...computed, embedding };
+  return { ...computed, vecHash64, vecNeural768: [] };
 }
 
 function getTimeOfDayMoodPrior() {
@@ -331,7 +349,8 @@ function getOrCreateUserMlProfile(userId) {
     rlState: safeParseJson(row.rl_state_json, { sessionCount: 1, habitStability: 0.5, moodTransitions: {} }),
     frustrationThreshold: Number(row.frustration_threshold || 0.72),
     abVariant: row.ab_variant || 'control',
-    userEmbedding: safeParseJson(row.user_embedding_json, []),
+    userVecHash64: safeParseJson(row.user_vec_hash_64, []),
+    userVecNeural768: safeParseJson(row.user_vec_neural_768, []),
     actionWeights: safeParseJson(row.action_weights_json, DEFAULT_ACTION_WEIGHTS),
     modelVersion: Number(row.model_version || 1),
     lastLearnedAt: Number(row.last_learned_at || now),
@@ -339,7 +358,7 @@ function getOrCreateUserMlProfile(userId) {
   };
 }
 
-// Online Stochastic Gradient Descent (SGD) Weight Trainer
+// Online Stochastic Gradient Descent (SGD) Weight Trainer with Clamping, Gradient Clipping & Prior Regularization
 function trainUserActionWeights(userId) {
   const profile = getOrCreateUserMlProfile(userId);
   const events = db.prepare(`
@@ -347,7 +366,7 @@ function trainUserActionWeights(userId) {
     FROM user_telemetry_events
     WHERE user_id = ? AND entity_id != ''
     ORDER BY created_at DESC
-    LIMIT 60
+    LIMIT 80
   `).all(userId);
 
   if (events.length < 3) {
@@ -355,8 +374,10 @@ function trainUserActionWeights(userId) {
   }
 
   const w = { ...DEFAULT_ACTION_WEIGHTS, ...(profile.actionWeights || {}) };
-  const lr = 0.08;
-  const clamp = (val) => Number(Math.max(0.4, Math.min(8.5, val)).toFixed(3));
+  const lr = 0.04; // Conservative learning rate to prevent single-session drift
+  const priorPull = events.length < 50 ? 0.06 : 0.015; // Strong prior regularization during cold-start
+  const clamp = (val) => Number(Math.max(0.2, Math.min(6.0, val)).toFixed(3));
+  const clipGrad = (g) => Math.max(-0.5, Math.min(0.5, g));
 
   for (const evt of events) {
     const isPositive =
@@ -370,7 +391,6 @@ function trainUserActionWeights(userId) {
     if (!isPositive && !isNegative) continue;
     const y = isPositive ? 1 : 0;
 
-    // Feature vector proxy from event type
     const fWatch = (evt.dwell_ms >= 3500 || evt.watch_pct >= 65 || evt.event_type === 'vibe_replay') ? 1 : 0.2;
     const fDmShare = (evt.event_type === 'dm_share' || evt.event_type === 'share') ? 1 : 0.1;
     const fComment = evt.event_type === 'comment' ? 1 : 0.1;
@@ -379,13 +399,13 @@ function trainUserActionWeights(userId) {
 
     const z = (w.wWatch * fWatch + w.wDmShare * fDmShare + w.wComment * fComment + w.wLike * fLike - w.wSkip * fSkip) / 10;
     const pred = sigmoid(z);
-    const err = y - pred; // gradient direction
+    const err = clipGrad(y - pred);
 
-    w.wWatch = clamp(w.wWatch + lr * err * fWatch);
-    w.wDmShare = clamp(w.wDmShare + lr * err * fDmShare);
-    w.wComment = clamp(w.wComment + lr * err * fComment);
-    w.wLike = clamp(w.wLike + lr * err * fLike);
-    w.wSkip = clamp(w.wSkip - lr * err * fSkip);
+    w.wWatch = clamp(w.wWatch + lr * err * fWatch - priorPull * (w.wWatch - DEFAULT_ACTION_WEIGHTS.wWatch));
+    w.wDmShare = clamp(w.wDmShare + lr * err * fDmShare - priorPull * (w.wDmShare - DEFAULT_ACTION_WEIGHTS.wDmShare));
+    w.wComment = clamp(w.wComment + lr * err * fComment - priorPull * (w.wComment - DEFAULT_ACTION_WEIGHTS.wComment));
+    w.wLike = clamp(w.wLike + lr * err * fLike - priorPull * (w.wLike - DEFAULT_ACTION_WEIGHTS.wLike));
+    w.wSkip = clamp(w.wSkip - lr * err * fSkip - priorPull * (w.wSkip - DEFAULT_ACTION_WEIGHTS.wSkip));
   }
 
   const nextVersion = profile.modelVersion + 1;
@@ -501,7 +521,8 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
   let velCount = 0;
   let skipCount = 0;
   let viewLikeCount = 0;
-  let userEmb = Array.isArray(profile.userEmbedding) ? [...profile.userEmbedding] : [];
+  let userVec64 = Array.isArray(profile.userVecHash64) && profile.userVecHash64.length === EMBEDDING_DIM ? [...profile.userVecHash64] : [];
+  let userVec768 = Array.isArray(profile.userVecNeural768) ? [...profile.userVecNeural768] : [];
 
   for (const raw of events.slice(0, 40)) {
     const eventType = String(raw.event_type || 'view').slice(0, 32);
@@ -554,15 +575,22 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
         const pMeta = getOrCreatePostMeta(postRow);
         if (topics.length === 0) topics = pMeta.topics;
         if (!postMood) postMood = pMeta.mood;
-        if (Array.isArray(pMeta.embedding) && pMeta.embedding.length > 0 && Math.abs(delta) >= 0.8) {
-          if (userEmb.length !== pMeta.embedding.length) {
-            userEmb = new Array(pMeta.embedding.length).fill(0);
-          }
+        if (Math.abs(delta) >= 0.8) {
           const sign = delta > 0 ? 1 : -0.4;
-          for (let i = 0; i < userEmb.length; i++) {
-            userEmb[i] = userEmb[i] * 0.88 + pMeta.embedding[i] * 0.12 * sign;
+          if (Array.isArray(pMeta.vecHash64) && pMeta.vecHash64.length === EMBEDDING_DIM) {
+            if (userVec64.length !== EMBEDDING_DIM) userVec64 = new Array(EMBEDDING_DIM).fill(0);
+            for (let i = 0; i < EMBEDDING_DIM; i++) {
+              userVec64[i] = userVec64[i] * 0.88 + pMeta.vecHash64[i] * 0.12 * sign;
+            }
+            userVec64 = normalizeVector(userVec64);
           }
-          userEmb = normalizeVector(userEmb);
+          if (Array.isArray(pMeta.vecNeural768) && pMeta.vecNeural768.length > 0) {
+            if (userVec768.length !== pMeta.vecNeural768.length) userVec768 = new Array(pMeta.vecNeural768.length).fill(0);
+            for (let i = 0; i < pMeta.vecNeural768.length; i++) {
+              userVec768[i] = userVec768[i] * 0.88 + pMeta.vecNeural768[i] * 0.12 * sign;
+            }
+            userVec768 = normalizeVector(userVec768);
+          }
         }
       }
     } else if (entityType === 'search' && meta.query) {
@@ -678,6 +706,8 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
         rl_state_json = ?,
         frustration_threshold = ?,
         user_embedding_json = ?,
+        user_vec_hash_64 = ?,
+        user_vec_neural_768 = ?,
         last_learned_at = ?,
         updated_at = ?
     WHERE user_id = ?
@@ -693,7 +723,9 @@ function ingestTelemetryBatch(userId, events = [], io = null) {
     totalSignals,
     JSON.stringify(rlState),
     nextFrustrationThresh,
-    JSON.stringify(userEmb),
+    JSON.stringify(userVec64),
+    JSON.stringify(userVec64),
+    JSON.stringify(userVec768),
     now,
     now,
     userId
@@ -732,13 +764,21 @@ function computeFrustrationAndFatigue(sv, profile) {
   return { frustrationScore, nearBreakingPoint, prefrontalFatigue };
 }
 
+const lookalikeCache = new Map(); // Map<userId, { topics: {}, computedAt: number }>
+const LOOKALIKE_TTL_MS = 6 * 60 * 60 * 1000;
+
 function getLookalikeCohortTopics(userId, myTopics = {}) {
+  const cached = lookalikeCache.get(userId);
+  if (cached && Date.now() - cached.computedAt < LOOKALIKE_TTL_MS) {
+    return cached.topics;
+  }
+
   const myEntries = Object.entries(myTopics).filter(([, w]) => w > 0.2);
   if (myEntries.length === 0) return {};
   const myNorm = Math.sqrt(myEntries.reduce((s, [, w]) => s + w * w, 0));
   if (myNorm === 0) return {};
 
-  const others = db.prepare('SELECT user_id, topic_weights_json FROM user_ml_profiles WHERE user_id != ? LIMIT 60').all(userId);
+  const others = db.prepare('SELECT user_id, topic_weights_json FROM user_ml_profiles WHERE user_id != ? LIMIT 100').all(userId);
   const cohortTopics = {};
 
   for (const row of others) {
@@ -761,6 +801,7 @@ function getLookalikeCohortTopics(userId, myTopics = {}) {
       }
     }
   }
+  lookalikeCache.set(userId, { topics: cohortTopics, computedAt: Date.now() });
   return cohortTopics;
 }
 
@@ -833,7 +874,7 @@ function formatProfileSummary(profile) {
     sessionCount: profile.rlState?.sessionCount || 1,
     actionWeights: profile.actionWeights,
     modelVersion: profile.modelVersion,
-    embeddingDims: Array.isArray(profile.userEmbedding) ? profile.userEmbedding.length : 0,
+    embeddingDims: (profile.userVecNeural768?.length || 0) > 0 ? profile.userVecNeural768.length : (profile.userVecHash64?.length || 0),
     frustrationScore,
     frustrationThreshold: profile.frustrationThreshold,
     nearBreakingPoint,
@@ -941,8 +982,15 @@ function rankPostsForUser(userId, posts, options = {}) {
     const aw = profile.actionWeights || DEFAULT_ACTION_WEIGHTS;
     let actionScore = (aw.wWatch || 5.0) * pWatch + (aw.wDmShare || 4.5) * pDmShare + (aw.wComment || 3.2) * pComment + (aw.wLike || 1.2) * pLike - (aw.wSkip || 4.2) * pSkip;
 
-    // Dense Vector Cosine Similarity (User Embedding vs Post Embedding)
-    const vectorSim = cosineSim(profile.userEmbedding, meta.embedding);
+    // Dual-Space Vector Cosine Similarity (match 768-dim neural with 768-dim, or 64-dim hash with 64-dim)
+    const useNeural =
+      Array.isArray(profile.userVecNeural768) &&
+      profile.userVecNeural768.length > 0 &&
+      Array.isArray(meta.vecNeural768) &&
+      meta.vecNeural768.length === profile.userVecNeural768.length;
+    const vectorSim = useNeural
+      ? cosineSim(profile.userVecNeural768, meta.vecNeural768)
+      : cosineSim(profile.userVecHash64, meta.vecHash64);
     const vectorBoost = vectorSim * 4.5;
 
     // Context & Device Signals (Late night chill / Wi-Fi HD video)
@@ -1054,13 +1102,29 @@ function rankPostsForUser(userId, posts, options = {}) {
 
   stage2Ranked.sort((a, b) => b._mlScore - a._mlScore || (b.created_at - a.created_at));
 
-  // STAGE 3: Re-Ranking & Integrity Layer (No back-to-back same creator + Topic diversity)
+  // STAGE 3: Re-Ranking & Integrity Layer (No back-to-back same creator + Topic diversity + 12% Epsilon-Greedy cold-start slot)
   const pool = [...stage2Ranked];
   const diversified = [];
+  let slotIdx = 0;
   while (pool.length > 0) {
     const prev = diversified[diversified.length - 1];
     const prev2 = diversified[diversified.length - 2];
     let pickIdx = 0;
+
+    // Every 7th slot (~14%): Epsilon-Greedy cold-start exploration for fresh/low-engagement posts
+    if (slotIdx > 0 && slotIdx % 7 === 0) {
+      const coldIdx = pool.findIndex(
+        (c) => (c.totalReactions || 0) + (c.totalComments || 0) <= 1 && (!prev || c.user_id !== prev.user_id)
+      );
+      if (coldIdx >= 0) {
+        const picked = pool.splice(coldIdx, 1)[0];
+        picked.mlMeta.isExploration = true;
+        picked.mlMeta.reason = `${picked.mlMeta.matchScore}% Match · Fresh Exploration`;
+        diversified.push(picked);
+        slotIdx += 1;
+        continue;
+      }
+    }
 
     if (prev) {
       for (let i = 0; i < Math.min(pool.length, 8); i++) {
@@ -1074,6 +1138,7 @@ function rankPostsForUser(userId, posts, options = {}) {
       }
     }
     diversified.push(pool.splice(pickIdx, 1)[0]);
+    slotIdx += 1;
   }
 
   const latencyMs = Math.max(1, Date.now() - t0);
