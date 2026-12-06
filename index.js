@@ -195,7 +195,9 @@ app.get('/admin/whatsapp', (req, res) => {
         st.textContent = 'Scan QR in WhatsApp -> Linked Devices (auto-updating)';
         qb.innerHTML = '<img src="' + d.qrDataUrl + '" alt="QR" />';
       } else {
-        st.textContent = 'Status: ' + d.status + '...';
+        const extra = d.lastDisconnectReason || d.lastError;
+        const codeTxt = d.lastDisconnectCode ? ' (code ' + d.lastDisconnectCode + ')' : '';
+        st.innerHTML = 'Status: ' + d.status + '...' + (extra ? '<br><span class="err">' + extra + codeTxt + '</span>' : '');
       }
     }
     async function startConnect() {

@@ -98,14 +98,33 @@ async function connectBaileys() {
           : typeof baileys.default === 'function'
           ? baileys.default
           : mod.default;
-      const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = mod;
+      const {
+        useMultiFileAuthState,
+        DisconnectReason,
+        fetchLatestBaileysVersion,
+        fetchLatestWaWebVersion,
+        Browsers
+      } = mod;
 
       if (typeof makeWASocket !== 'function') {
         throw new Error('Could not resolve makeWASocket from @whiskeysockets/baileys');
       }
 
       const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-      const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: [2, 3000, 1020608463] }));
+      let version = [2, 3000, 1020608463];
+      try {
+        if (typeof fetchLatestWaWebVersion === 'function') {
+          const waRes = await fetchLatestWaWebVersion({});
+          if (Array.isArray(waRes?.version) && waRes.version.length === 3) {
+            version = waRes.version;
+          }
+        } else if (typeof fetchLatestBaileysVersion === 'function') {
+          const bRes = await fetchLatestBaileysVersion();
+          if (Array.isArray(bRes?.version) && bRes.version.length === 3) {
+            version = bRes.version;
+          }
+        }
+      } catch {}
 
       status = 'connecting';
       latestQrDataUrl = null;
@@ -206,13 +225,18 @@ async function connectBaileys() {
             clearBaileysAuthFromPg();
             console.log('[Baileys] Session logged out and cleared.');
           } else {
-            const delay = restartRequired ? 100 : 5000;
-            console.log(`[Baileys] Connection closed (code ${code}), reconnecting in ${delay}ms...`);
-            setTimeout(() => {
-              if (fs.existsSync(AUTH_DIR)) {
-                connectBaileys().catch(() => {});
-              }
-            }, delay);
+            const hasCreds = fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
+            if (!hasCreds && reconnectAttempts >= 5) {
+              console.log(`[Baileys] Stopped auto-retry after ${reconnectAttempts} failed attempts (code ${code}).`);
+            } else {
+              const delay = restartRequired ? 100 : 5000;
+              console.log(`[Baileys] Connection closed (code ${code}), reconnecting in ${delay}ms...`);
+              setTimeout(() => {
+                if (fs.existsSync(AUTH_DIR)) {
+                  connectBaileys().catch(() => {});
+                }
+              }, delay);
+            }
           }
         }
       });
