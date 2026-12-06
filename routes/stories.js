@@ -19,7 +19,12 @@ router.get('/', authMiddleware, (req, res) => {
   `).all(now);
 
   const grouped = {};
+  const seenStoryKeys = new Set();
   for (const s of rows) {
+    const dedupKey = `${s.user_id}:${s.text_content || ''}:${s.media_url || ''}`;
+    if (seenStoryKeys.has(dedupKey)) continue;
+    seenStoryKeys.add(dedupKey);
+
     const reactions = db.prepare(`
       SELECT sr.*, u.name, u.avatar FROM story_reactions sr
       JOIN users u ON u.id = sr.user_id
@@ -108,6 +113,7 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)
     `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, musicJson, now, expiresAt);
 
+    req.app.get('io')?.emit('story:new', { id, userId: req.userId });
     res.status(201).json({ id });
   } catch (err) {
     console.error('Create story error:', err);
@@ -134,14 +140,16 @@ router.post('/:id/react', authMiddleware, (req, res) => {
     id, story.id, req.userId, type, Date.now()
   );
 
-  const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
-  createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
-    userId: story.user_id,
-    actorId: req.userId,
-    type: 'story_reaction',
-    entityId: story.id,
-    message: `${actor.name} reacted ${type} to your story`
-  });
+  try {
+    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+      userId: story.user_id,
+      actorId: req.userId,
+      type: 'story_reaction',
+      entityId: story.id,
+      message: `${actor?.name || 'Someone'} reacted ${type} to your story`
+    });
+  } catch {}
 
   res.status(201).json({ ok: true, type });
 });
@@ -177,14 +185,16 @@ router.post('/:id/reply', authMiddleware, (req, res) => {
       }
     }
 
-    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
-    createNotification(io, onlineUsers, {
-      userId: story.user_id,
-      actorId: req.userId,
-      type: 'story_reply',
-      entityId: story.id,
-      message: `${actor.name} replied to your story: "${content.slice(0, 40)}"`
-    });
+    try {
+      const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+      createNotification(io, onlineUsers, {
+        userId: story.user_id,
+        actorId: req.userId,
+        type: 'story_reply',
+        entityId: story.id,
+        message: `${actor?.name || 'Someone'} replied to your story: "${content.slice(0, 40)}"`
+      });
+    } catch {}
   }
 
   res.status(201).json({ ok: true });

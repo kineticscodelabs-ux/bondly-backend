@@ -306,24 +306,36 @@ const CURATED_GIFS = [
   { id: 'g8', title: 'Sad Cry', tags: 'sad cry sorry', url: 'https://media.giphy.com/media/d2lcHJTG5Tscg/giphy.gif' }
 ];
 
+const gifCache = new Map(); // Map<query, { gifs: [], cachedAt: number }>
+const GIF_CACHE_TTL_MS = 10 * 60 * 1000;
+
 router.get('/gifs', authMiddleware, async (req, res) => {
   const q = (req.query.q || '').trim().toLowerCase();
+  const cacheEntry = gifCache.get(q);
+  if (cacheEntry && Date.now() - cacheEntry.cachedAt < GIF_CACHE_TTL_MS) {
+    return res.json({ gifs: cacheEntry.gifs, cached: true });
+  }
+
   const giphyKey = process.env.GIPHY_API_KEY;
   if (giphyKey) {
     try {
       const endpoint = q
-        ? `https://api.giphy.com/v1/gifs/search?api_key=${giphyKey}&q=${encodeURIComponent(q)}&limit=12&rating=pg-13`
-        : `https://api.giphy.com/v1/gifs/trending?api_key=${giphyKey}&limit=12&rating=pg-13`;
+        ? `https://api.giphy.com/v1/gifs/search?api_key=${giphyKey}&q=${encodeURIComponent(q)}&limit=15&rating=pg-13`
+        : `https://api.giphy.com/v1/gifs/trending?api_key=${giphyKey}&limit=15&rating=pg-13`;
       const r = await fetch(endpoint);
       const data = await r.json();
       if (Array.isArray(data.data)) {
-        return res.json({
-          gifs: data.data.map((g) => ({
-            id: g.id,
-            title: g.title || 'GIF',
-            url: g.images?.fixed_height?.url || g.images?.original?.url
-          }))
-        });
+        const trimmed = data.data.map((g) => ({
+          id: g.id,
+          title: (g.title || 'GIF').slice(0, 40),
+          url: g.images?.fixed_height?.url || g.images?.original?.url
+        }));
+        gifCache.set(q, { gifs: trimmed, cachedAt: Date.now() });
+        if (gifCache.size > 150) {
+          const oldestKey = gifCache.keys().next().value;
+          gifCache.delete(oldestKey);
+        }
+        return res.json({ gifs: trimmed, cached: false });
       }
     } catch {}
   }
