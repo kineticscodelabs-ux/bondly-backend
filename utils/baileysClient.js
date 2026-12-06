@@ -29,11 +29,45 @@ let sock = null;
 let status = 'disconnected'; // 'disconnected' | 'connecting' | 'qr_ready' | 'connected'
 let latestQrDataUrl = null;
 let connectingPromise = null;
+let lastError = null;
+let lastDisconnectCode = null;
+let lastDisconnectReason = null;
+let lastDisconnectAt = null;
+let lastConnectedAt = null;
+let reconnectAttempts = 0;
+
+function describeDisconnectCode(code, fallbackMsg) {
+  const map = {
+    401: 'Logged out from WhatsApp Linked Devices (re-scan QR required)',
+    403: 'WhatsApp rejected session (403 Forbidden)',
+    408: 'Connection timed out',
+    428: 'Connection closed by WhatsApp server',
+    440: 'Session replaced by another connection/instance',
+    500: 'WhatsApp internal server error',
+    515: 'Stream restart required'
+  };
+  return map[code] || fallbackMsg || 'Connection closed';
+}
+
+function getBaileysDiagnostics() {
+  const hasAuthCreds = fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
+  return {
+    status,
+    connected: status === 'connected' && sock !== null,
+    qrReady: status === 'qr_ready',
+    hasAuthCreds,
+    lastConnectedAt,
+    lastDisconnectCode,
+    lastDisconnectReason,
+    lastDisconnectAt,
+    lastError,
+    reconnectAttempts
+  };
+}
 
 function getBaileysStatus() {
   return {
-    status,
-    connected: status === 'connected',
+    ...getBaileysDiagnostics(),
     qrDataUrl: status === 'qr_ready' ? latestQrDataUrl : null
   };
 }
@@ -145,12 +179,25 @@ async function connectBaileys() {
         if (connection === 'open') {
           status = 'connected';
           latestQrDataUrl = null;
+          lastError = null;
+          lastDisconnectCode = null;
+          lastDisconnectReason = null;
+          reconnectAttempts = 0;
+          lastConnectedAt = new Date().toISOString();
           scheduleAuthSync();
           console.log('[Baileys] WhatsApp connected!');
         } else if (connection === 'close') {
-          const code = lastDisconnect?.error?.output?.statusCode;
+          const code = lastDisconnect?.error?.output?.statusCode ?? null;
+          const rawMsg =
+            lastDisconnect?.error?.message ||
+            lastDisconnect?.error?.output?.payload?.message ||
+            '';
           const loggedOut = code === DisconnectReason.loggedOut;
           const restartRequired = code === DisconnectReason.restartRequired || code === 515;
+          lastDisconnectCode = code;
+          lastDisconnectReason = describeDisconnectCode(code, rawMsg);
+          lastDisconnectAt = new Date().toISOString();
+          reconnectAttempts += 1;
           sock = null;
           latestQrDataUrl = null;
           status = 'disconnected';
@@ -174,6 +221,7 @@ async function connectBaileys() {
     } catch (err) {
       status = 'disconnected';
       sock = null;
+      lastError = err?.message || 'Failed to initialize Baileys';
       throw err;
     } finally {
       connectingPromise = null;
@@ -223,6 +271,7 @@ module.exports = {
   connectBaileys,
   logoutBaileys,
   getBaileysStatus,
+  getBaileysDiagnostics,
   isBaileysConnected,
   sendWhatsAppViaBaileys
 };

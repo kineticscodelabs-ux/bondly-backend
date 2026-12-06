@@ -7,7 +7,7 @@ const db = require('../db');
 const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
 const { getPublicUser } = require('../utils/helpers');
 const { dispatchOtp, sendTelegramMessage } = require('../utils/messagingOtp');
-const { connectBaileys, logoutBaileys, getBaileysStatus } = require('../utils/baileysClient');
+const { connectBaileys, logoutBaileys, getBaileysStatus, getBaileysDiagnostics } = require('../utils/baileysClient');
 const { syncUserToPg } = require('../utils/pgSync');
 
 const router = express.Router();
@@ -418,6 +418,89 @@ function requireAdminKey(req, res, next) {
   }
   next();
 }
+
+async function inspectCloudApiHealth() {
+  const token = process.env.WHATSAPP_TOKEN;
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  if (!token || !phoneNumberId) {
+    return { configured: false, healthy: false, error: 'WHATSAPP_TOKEN or WHATSAPP_PHONE_NUMBER_ID not set' };
+  }
+  try {
+    const resp = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(phoneNumberId)}?fields=verified_name,quality_rating`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(4000)
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        configured: true,
+        healthy: false,
+        statusCode: resp.status,
+        error: data.error?.message || `Meta Graph API returned ${resp.status}`
+      };
+    }
+    return {
+      configured: true,
+      healthy: true,
+      verifiedName: data.verified_name || null,
+      qualityRating: data.quality_rating || null
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      healthy: false,
+      error: err?.message || 'Could not reach Meta Graph API'
+    };
+  }
+}
+
+router.get('/whatsapp/health', async (req, res) => {
+  const baileys = getBaileysDiagnostics();
+  const cloudApi = await inspectCloudApiHealth();
+
+  const activeMode = baileys.connected
+    ? 'baileys'
+    : cloudApi.healthy
+    ? 'cloud_api'
+    : 'down';
+  const up = activeMode !== 'down';
+
+  const issues = [];
+  if (!baileys.connected) {
+    if (baileys.status === 'qr_ready') {
+      issues.push('Baileys is waiting for QR code scan in WhatsApp Linked Devices.');
+    } else if (baileys.status === 'connecting') {
+      issues.push('Baileys is currently attempting to connect...');
+    } else {
+      const reason = baileys.lastDisconnectReason || baileys.lastError || 'Not connected';
+      const codeInfo = baileys.lastDisconnectCode ? ` (code ${baileys.lastDisconnectCode})` : '';
+      issues.push(`Baileys disconnected${codeInfo}: ${reason}`);
+    }
+    if (!baileys.hasAuthCreds) {
+      issues.push('No saved Baileys session (creds.json missing) — admin must connect & scan QR.');
+    }
+  }
+  if (!cloudApi.configured) {
+    issues.push('Meta Cloud API fallback is not configured (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID missing).');
+  } else if (!cloudApi.healthy) {
+    issues.push(`Meta Cloud API error: ${cloudApi.error}`);
+  }
+
+  const payload = {
+    up,
+    status: up ? 'UP' : 'DOWN',
+    activeMode,
+    checkedAt: new Date().toISOString(),
+    issues,
+    baileys,
+    cloudApi
+  };
+
+  if (!up && req.query.strict === '1') {
+    return res.status(503).json(payload);
+  }
+  res.json(payload);
+});
 
 router.get('/whatsapp/baileys/status', requireAdminKey, (req, res) => {
   res.json(getBaileysStatus());
