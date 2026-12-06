@@ -254,40 +254,54 @@ router.delete('/:id', authMiddleware, (req, res) => {
 });
 
 router.post('/:id/react', authMiddleware, (req, res) => {
-  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
-  if (!post) return res.status(404).json({ error: 'Post not found' });
+  try {
+    const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found' });
 
-  const type = req.body.type || 'like';
-  const validTypes = ['like', 'love', 'haha', 'wow', 'sad', 'angry'];
-  if (!validTypes.includes(type)) {
-    return res.status(400).json({ error: 'Invalid reaction type' });
+    const type = req.body.type || 'like';
+    const validTypes = ['like', 'love', 'haha', 'wow', 'sad', 'angry'];
+    if (!validTypes.includes(type)) {
+      return res.status(400).json({ error: 'Invalid reaction type' });
+    }
+
+    const existing = db.prepare('SELECT type FROM post_reactions WHERE post_id = ? AND user_id = ?').get(post.id, req.userId);
+
+    if (existing && existing.type === type) {
+      db.prepare('DELETE FROM post_reactions WHERE post_id = ? AND user_id = ?').run(post.id, req.userId);
+    } else if (existing) {
+      db.prepare('UPDATE post_reactions SET type = ?, created_at = ? WHERE post_id = ? AND user_id = ?').run(type, Date.now(), post.id, req.userId);
+    } else {
+      db.prepare('INSERT INTO post_reactions (post_id, user_id, type, created_at) VALUES (?, ?, ?, ?)').run(post.id, req.userId, type, Date.now());
+      try {
+        const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+        createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+          userId: post.user_id,
+          actorId: req.userId,
+          type: 'reaction',
+          entityId: post.id,
+          message: `${actor?.name || 'Someone'} reacted (${type}) to your post`
+        });
+      } catch (notifErr) {
+        console.error('Reaction notification error:', notifErr);
+      }
+    }
+
+    try {
+      ingestTelemetryBatch(
+        req.userId,
+        [{ event_type: 'reaction', entity_type: post.category || 'post', entity_id: post.id, metadata: { reactionType: type } }],
+        req.app.get('io')
+      );
+    } catch (mlErr) {
+      console.error('Reaction telemetry error:', mlErr);
+    }
+
+    const updated = hydratePost(post, req.userId);
+    res.json({ post: updated });
+  } catch (err) {
+    console.error('Post react error:', err);
+    res.status(500).json({ error: err?.message || 'Failed to update reaction' });
   }
-
-  const existing = db.prepare('SELECT type FROM post_reactions WHERE post_id = ? AND user_id = ?').get(post.id, req.userId);
-
-  if (existing && existing.type === type) {
-    db.prepare('DELETE FROM post_reactions WHERE post_id = ? AND user_id = ?').run(post.id, req.userId);
-  } else if (existing) {
-    db.prepare('UPDATE post_reactions SET type = ?, created_at = ? WHERE post_id = ? AND user_id = ?').run(type, Date.now(), post.id, req.userId);
-  } else {
-    db.prepare('INSERT INTO post_reactions (post_id, user_id, type, created_at) VALUES (?, ?, ?, ?)').run(post.id, req.userId, type, Date.now());
-    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
-    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
-      userId: post.user_id,
-      actorId: req.userId,
-      type: 'reaction',
-      entityId: post.id,
-      message: `${actor.name} reacted (${type}) to your post`
-    });
-  }
-
-  ingestTelemetryBatch(
-    req.userId,
-    [{ event_type: 'reaction', entity_type: post.category || 'post', entity_id: post.id, metadata: { reactionType: type } }],
-    req.app.get('io')
-  );
-  const updated = hydratePost(post, req.userId);
-  res.json({ post: updated });
 });
 
 router.post('/:id/comments', authMiddleware, (req, res) => {
