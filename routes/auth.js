@@ -22,11 +22,14 @@ router.post('/signup', (req, res) => {
     if (cleanUsername.length < 3) {
       return res.status(400).json({ error: 'Username must be at least 3 alphanumeric characters' });
     }
+    if (!/^\S+@\S+\.\S+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Valid email address is required' });
+    }
     if (password.length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters' });
     }
 
-    const existing = db.prepare('SELECT id FROM users WHERE email = ? OR username = ?').get(cleanEmail, cleanUsername);
+    const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?').get(cleanEmail, cleanUsername);
     if (existing) {
       return res.status(409).json({ error: 'Email or username already exists' });
     }
@@ -43,6 +46,7 @@ router.post('/signup', (req, res) => {
     `).run(id, name.trim(), cleanUsername, cleanEmail, passwordHash, avatar, cover, 'Hey there! I am using SocialSphere.', '', now);
 
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    db.indexUserSearchChunks?.(user);
     syncUserToPg(user);
     const token = jwt.sign({ userId: id }, JWT_SECRET, { expiresIn: '7d' });
 
@@ -60,7 +64,7 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'Email/username and password are required' });
     }
     const clean = identifier.trim().toLowerCase();
-    const user = db.prepare('SELECT * FROM users WHERE email = ? OR username = ?').get(clean, clean);
+    const user = db.prepare('SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?').get(clean, clean);
     if (!user || !bcrypt.compareSync(password, user.password_hash)) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }

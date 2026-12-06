@@ -212,6 +212,18 @@ async function ensureTables(p) {
   for (const sql of alterCols) {
     await p.query(sql).catch(() => {});
   }
+
+  const pgIndexes = [
+    'CREATE INDEX IF NOT EXISTS idx_pg_users_phone ON bondly_users(phone)',
+    'CREATE INDEX IF NOT EXISTS idx_pg_users_tg ON bondly_users(telegram_chat_id)',
+    'CREATE INDEX IF NOT EXISTS idx_pg_users_username_lower ON bondly_users(LOWER(username))',
+    'CREATE INDEX IF NOT EXISTS idx_pg_posts_user_created ON bondly_posts(user_id, created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_pg_messages_pair ON bondly_messages(sender_id, receiver_id, created_at)',
+    'CREATE INDEX IF NOT EXISTS idx_pg_notif_user ON bondly_notifications(user_id, is_read, created_at DESC)'
+  ];
+  for (const idx of pgIndexes) {
+    await p.query(idx).catch(() => {});
+  }
 }
 
 async function syncUserToPg(user) {
@@ -677,6 +689,36 @@ async function initCloudSql() {
   }
 }
 
+async function wipeAllAppDataFromPg() {
+  const p = getSqlPool();
+  if (!p) return { pgWiped: false };
+  const pgTables = [
+    'bondly_group_messages',
+    'bondly_group_members',
+    'bondly_groups',
+    'bondly_channel_posts',
+    'bondly_channels',
+    'bondly_chat_locks',
+    'bondly_notes',
+    'bondly_user_settings',
+    'bondly_notifications',
+    'bondly_messages',
+    'bondly_story_replies',
+    'bondly_story_reactions',
+    'bondly_stories',
+    'bondly_comment_reactions',
+    'bondly_comments',
+    'bondly_post_reactions',
+    'bondly_posts',
+    'bondly_follows',
+    'bondly_users'
+  ];
+  for (const tbl of pgTables) {
+    await p.query(`DELETE FROM ${tbl}`).catch(() => {});
+  }
+  return { pgWiped: true };
+}
+
 module.exports = {
   getSqlPool,
   initCloudSql,
@@ -687,5 +729,6 @@ module.exports = {
   schedulePgSync,
   syncBaileysAuthToPg,
   restoreBaileysAuthFromPg,
-  clearBaileysAuthFromPg
+  clearBaileysAuthFromPg,
+  wipeAllAppDataFromPg
 };

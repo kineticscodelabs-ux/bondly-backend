@@ -14,21 +14,61 @@ router.get('/search', authMiddleware, (req, res) => {
   if (!q) {
     return res.json({ users: [], posts: [] });
   }
+  const cleanTokens = q
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  const firstToken = cleanTokens[0]?.slice(0, 14) || '';
   const like = `%${q}%`;
-  const users = db.prepare(`
-    SELECT id, name, username, avatar, bio, location
-    FROM users
-    WHERE name LIKE ? OR username LIKE ? OR bio LIKE ?
-    LIMIT 20
-  `).all(like, like, like);
 
-  const rawPosts = db.prepare(`
-    SELECT p.* FROM posts p
-    JOIN users u ON u.id = p.user_id
-    WHERE p.content LIKE ? OR u.name LIKE ? OR u.username LIKE ?
-    ORDER BY p.created_at DESC
-    LIMIT 20
-  `).all(like, like, like);
+  let users = [];
+  if (firstToken) {
+    users = db.prepare(`
+      SELECT u.id, u.name, u.username, u.avatar, u.bio, u.location
+      FROM user_search_chunks c
+      JOIN users u ON u.id = c.user_id
+      WHERE c.chunk = ?
+      LIMIT 20
+    `).all(firstToken);
+  }
+  if (users.length < 20) {
+    const existingIds = new Set(users.map((u) => u.id));
+    const fallbackUsers = db.prepare(`
+      SELECT id, name, username, avatar, bio, location
+      FROM users
+      WHERE name LIKE ? OR username LIKE ? OR bio LIKE ?
+      LIMIT 20
+    `).all(like, like, like);
+    for (const u of fallbackUsers) {
+      if (!existingIds.has(u.id) && users.length < 20) users.push(u);
+    }
+  }
+
+  let rawPosts = [];
+  if (firstToken) {
+    rawPosts = db.prepare(`
+      SELECT p.* FROM post_search_chunks c
+      JOIN posts p ON p.id = c.post_id
+      WHERE c.chunk = ?
+      ORDER BY p.created_at DESC
+      LIMIT 20
+    `).all(firstToken);
+  }
+  if (rawPosts.length < 20) {
+    const existingPostIds = new Set(rawPosts.map((p) => p.id));
+    const fallbackPosts = db.prepare(`
+      SELECT p.* FROM posts p
+      JOIN users u ON u.id = p.user_id
+      WHERE p.content LIKE ? OR u.name LIKE ? OR u.username LIKE ?
+      ORDER BY p.created_at DESC
+      LIMIT 20
+    `).all(like, like, like);
+    for (const p of fallbackPosts) {
+      if (!existingPostIds.has(p.id) && rawPosts.length < 20) rawPosts.push(p);
+    }
+  }
 
   const posts = rankPostsForUser(req.userId, rawPosts.map((p) => hydratePost(p, req.userId))).posts;
   ingestTelemetryBatch(
@@ -126,6 +166,7 @@ router.put(
         `).run(name, bio, location, website, gender, avatar, cover, req.userId);
 
         const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+        db.indexUserSearchChunks?.(updated);
         syncUserToPg(updated);
         res.json({ user: getPublicUser(updated) });
       } catch (err) {

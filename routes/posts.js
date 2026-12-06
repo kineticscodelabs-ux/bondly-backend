@@ -214,6 +214,7 @@ router.post(
       );
 
       const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
+      db.indexPostSearchChunks?.(rawPost);
       getOrCreatePostMeta(rawPost);
       enrichPostMultimodalAsync(rawPost);
       syncPostToPg(rawPost);

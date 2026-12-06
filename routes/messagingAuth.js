@@ -1,4 +1,6 @@
 const express = require('express');
+const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -8,7 +10,7 @@ const { authMiddleware, JWT_SECRET } = require('../middleware/auth');
 const { getPublicUser } = require('../utils/helpers');
 const { dispatchOtp, sendTelegramMessage } = require('../utils/messagingOtp');
 const { connectBaileys, logoutBaileys, getBaileysStatus, getBaileysDiagnostics } = require('../utils/baileysClient');
-const { syncUserToPg } = require('../utils/pgSync');
+const { syncUserToPg, wipeAllAppDataFromPg } = require('../utils/pgSync');
 
 const router = express.Router();
 
@@ -39,11 +41,23 @@ function recordOtpFailure(key) {
 function clearOtpFailures(key) {
   otpFailMap.delete(key);
 }
+function isOtpLocked(key) {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const fails = (otpFailMap.get(key) || []).filter((t) => now - t < windowMs);
+  otpFailMap.set(key, fails);
+  return fails.length >= 5;
+}
+
+function normalizePhoneDigits(raw) {
+  return String(raw || '').replace(/[^\d]/g, '');
+}
 
 function normalizeTarget(channel, raw) {
   const val = (raw || '').trim();
   if (channel === 'whatsapp') {
-    return val.replace(/[^\d+]/g, '');
+    const digits = normalizePhoneDigits(val);
+    return digits.length >= 8 ? `+${digits}` : '';
   }
   return val;
 }
@@ -52,10 +66,22 @@ function generateOtpCode() {
   return String(crypto.randomInt(100000, 999999));
 }
 
+function safeCodeEquals(a, b) {
+  const bufA = Buffer.from(String(a || '').trim());
+  const bufB = Buffer.from(String(b || '').trim());
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function createAndSendOtp({ channel, target, purpose, userId = null }) {
   const code = generateOtpCode();
   const now = Date.now();
   const expiresAt = now + 5 * 60 * 1000;
+  db.prepare('UPDATE otp_codes SET used = 1 WHERE channel = ? AND target = ? AND purpose = ? AND used = 0').run(
+    channel,
+    target,
+    purpose
+  );
   db.prepare(`
     INSERT INTO otp_codes (id, user_id, channel, target, purpose, code, expires_at, used, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
@@ -67,17 +93,27 @@ function createAndSendOtp({ channel, target, purpose, userId = null }) {
   }));
 }
 
-function verifyOtpRecord({ channel, target, purpose, code }) {
+function verifyOtpRecord({ channel, target, purpose, code, userId = null }) {
   const key = `${channel}:${target}:${purpose}`;
+  if (isOtpLocked(key)) {
+    return null;
+  }
   const now = Date.now();
-  const row = db.prepare(`
-    SELECT * FROM otp_codes
-    WHERE channel = ? AND target = ? AND purpose = ? AND code = ? AND used = 0 AND expires_at > ?
-    ORDER BY created_at DESC
-    LIMIT 1
-  `).get(channel, target, purpose, String(code || '').trim(), now);
+  const row = userId
+    ? db.prepare(`
+        SELECT * FROM otp_codes
+        WHERE channel = ? AND target = ? AND purpose = ? AND user_id = ? AND used = 0 AND expires_at > ?
+        ORDER BY created_at DESC
+        LIMIT 1
+      `).get(channel, target, purpose, userId, now)
+    : db.prepare(`
+        SELECT * FROM otp_codes
+        WHERE channel = ? AND target = ? AND purpose = ? AND used = 0 AND expires_at > ?
+        ORDER BY created_at DESC
+        LIMIT 1
+      `).get(channel, target, purpose, now);
 
-  if (!row) {
+  if (!row || !safeCodeEquals(row.code, code)) {
     const count = recordOtpFailure(key);
     if (count >= 5) {
       db.prepare('UPDATE otp_codes SET used = 1 WHERE channel = ? AND target = ? AND purpose = ? AND used = 0').run(
@@ -87,15 +123,22 @@ function verifyOtpRecord({ channel, target, purpose, code }) {
     return null;
   }
   clearOtpFailures(key);
-  db.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').run(row.id);
+  const res = db.prepare('UPDATE otp_codes SET used = 1 WHERE id = ? AND used = 0').run(row.id);
+  if (res.changes !== 1) return null;
   return row;
 }
 
-function findUserByChannelTarget(channel, target) {
+function findUsersByChannelTarget(channel, target) {
   if (channel === 'whatsapp') {
-    return db.prepare('SELECT * FROM users WHERE phone = ?').get(target);
+    const digits = normalizePhoneDigits(target);
+    if (!digits) return [];
+    return db.prepare("SELECT * FROM users WHERE REPLACE(phone, '+', '') = ? ORDER BY created_at ASC").all(digits);
   }
-  return db.prepare('SELECT * FROM users WHERE telegram_chat_id = ?').get(target);
+  return db.prepare('SELECT * FROM users WHERE telegram_chat_id = ? ORDER BY created_at ASC').all(target);
+}
+
+function findUserByChannelTarget(channel, target) {
+  return findUsersByChannelTarget(channel, target)[0] || null;
 }
 
 // 1. Send OTP (generic + channel-specific)
@@ -116,7 +159,14 @@ async function handleSendOtp(req, res, forcedChannel = null) {
     }
 
     let user = null;
-    if (purpose === 'login' || purpose === 'recovery') {
+    if (purpose === 'signup') {
+      const existingCount = findUsersByChannelTarget(channel, target).length;
+      if (existingCount >= 3) {
+        return res.status(400).json({
+          error: `Maximum 3 accounts allowed per ${channel === 'whatsapp' ? 'phone number' : 'Telegram ID'}`
+        });
+      }
+    } else if (purpose === 'login' || purpose === 'recovery') {
       user = findUserByChannelTarget(channel, target);
       if (!user) {
         return res.status(404).json({
@@ -173,12 +223,15 @@ async function handleOtpSignup(req, res, forcedChannel = null) {
       return res.status(400).json({ error: 'Invalid or expired OTP code' });
     }
 
-    const existingUser = db.prepare('SELECT id FROM users WHERE username = ?').get(cleanUsername);
+    const existingUser = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(cleanUsername);
     if (existingUser) {
       return res.status(409).json({ error: 'Username already taken' });
     }
-    if (findUserByChannelTarget(channel, target)) {
-      return res.status(409).json({ error: `This ${channel} account is already registered` });
+    const linkedCount = findUsersByChannelTarget(channel, target).length;
+    if (linkedCount >= 3) {
+      return res.status(400).json({
+        error: `Maximum 3 accounts allowed per ${channel === 'whatsapp' ? 'phone number' : 'Telegram account'}`
+      });
     }
 
     const id = uuidv4();
@@ -196,6 +249,7 @@ async function handleOtpSignup(req, res, forcedChannel = null) {
     `).run(id, name.trim(), cleanUsername, email, passwordHash, phone, telegramChatId, channel, avatar, cover, now);
 
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    db.indexUserSearchChunks?.(user);
     syncUserToPg(user);
     const token = jwt.sign({ userId: id }, JWT_SECRET, { expiresIn: '7d' });
     res.status(201).json({ token, user: getPublicUser(user) });
@@ -288,32 +342,118 @@ router.post('/2fa/verify', (req, res) => {
   res.json({ token, user: getPublicUser(user) });
 });
 
-// 5. Account Recovery (Forgot Password via Telegram / WhatsApp OTP)
+// 5. Account Recovery (Forgot Password via Telegram (default) / WhatsApp OTP — Username Priority -> Phone/Telegram Multi-Account)
+function formatRecoveryAccount(u) {
+  return {
+    id: u.id,
+    name: u.name,
+    username: u.username,
+    avatar: u.avatar,
+    hasTelegram: Boolean(u.telegram_chat_id),
+    hasWhatsapp: Boolean(u.phone)
+  };
+}
+
+function lookupRecoveryAccounts(identifier) {
+  const raw = String(identifier || '').trim();
+  if (!raw) return { matchType: null, accounts: [] };
+
+  // Priority 1: Exact Username match (1 account)
+  const cleanUsername = raw.replace(/^@/, '').toLowerCase();
+  const byUsername = db.prepare('SELECT * FROM users WHERE LOWER(username) = ?').get(cleanUsername);
+  if (byUsername) {
+    return { matchType: 'username', accounts: [byUsername] };
+  }
+
+  // Priority 2: Phone number OR Telegram Chat ID (up to 3 accounts)
+  const digits = normalizePhoneDigits(raw);
+  let matches = [];
+  if (digits.length >= 6) {
+    matches = db
+      .prepare("SELECT * FROM users WHERE REPLACE(phone, '+', '') = ? OR telegram_chat_id = ? ORDER BY created_at ASC LIMIT 10")
+      .all(digits, raw);
+  }
+  if (matches.length === 0) {
+    matches = db.prepare('SELECT * FROM users WHERE telegram_chat_id = ? ORDER BY created_at ASC LIMIT 10').all(raw);
+  }
+  return { matchType: 'contact', accounts: matches };
+}
+
+router.post('/recovery/lookup', (req, res) => {
+  const identifier = (req.body.identifier || req.body.target || '').trim();
+  if (!identifier) {
+    return res.status(400).json({ error: 'Enter your username, phone number, or Telegram Chat ID' });
+  }
+  const { matchType, accounts } = lookupRecoveryAccounts(identifier);
+  if (accounts.length === 0) {
+    return res.status(404).json({ error: 'No account found with that username, phone, or Telegram ID' });
+  }
+  res.json({
+    matchType,
+    accounts: accounts.map(formatRecoveryAccount)
+  });
+});
+
 router.post('/recovery/request', async (req, res) => {
   try {
-    const { channel, target } = req.body;
+    const { userId, identifier } = req.body;
+    let channel = req.body.channel || 'telegram';
     if (!['telegram', 'whatsapp'].includes(channel)) {
       return res.status(400).json({ error: 'Channel must be telegram or whatsapp' });
     }
-    const cleanTarget = normalizeTarget(channel, target);
-    const user = findUserByChannelTarget(channel, cleanTarget);
+
+    let user = null;
+    if (userId) {
+      user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    } else if (identifier) {
+      const found = lookupRecoveryAccounts(identifier);
+      if (found.accounts.length > 1) {
+        return res.status(409).json({
+          selectAccount: true,
+          accounts: found.accounts.map(formatRecoveryAccount),
+          error: 'Multiple accounts found. Select which account to reset.'
+        });
+      }
+      user = found.accounts[0] || null;
+    } else if (req.body.target) {
+      const cleanTarget = normalizeTarget(channel, req.body.target);
+      user = findUserByChannelTarget(channel, cleanTarget);
+    }
+
     if (!user) {
       return res.status(404).json({ error: 'No account found with this contact' });
     }
 
+    // Prefer Telegram; fallback to WhatsApp only if user didn't force Telegram or Telegram isn't linked
+    let deliveryTarget = channel === 'telegram' ? user.telegram_chat_id : user.phone;
+    if (!deliveryTarget && channel === 'telegram' && user.phone && !req.body.channel) {
+      channel = 'whatsapp';
+      deliveryTarget = user.phone;
+    }
+    if (!deliveryTarget) {
+      return res.status(400).json({
+        error: `This account (@${user.username}) does not have ${channel === 'telegram' ? 'Telegram' : 'WhatsApp'} linked`
+      });
+    }
+
+    if (!checkOtpRateLimit(`recovery:${user.id}`)) {
+      return res.status(429).json({ error: 'Too many recovery attempts. Please wait a few minutes.' });
+    }
+
     const result = await createAndSendOtp({
       channel,
-      target: cleanTarget,
+      target: deliveryTarget,
       purpose: 'recovery',
       userId: user.id
     });
 
     res.json({
       ok: true,
+      userId: user.id,
+      username: user.username,
       channel,
-      target: cleanTarget,
       deliveryMode: result.mode,
-      message: `Recovery OTP sent via ${channel}`
+      message: `Recovery OTP sent via ${channel} for @${user.username}`
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message || 'Failed to send recovery OTP' });
@@ -321,29 +461,40 @@ router.post('/recovery/request', async (req, res) => {
 });
 
 router.post('/recovery/reset', (req, res) => {
-  const { channel, target, code, newPassword } = req.body;
-  if (!['telegram', 'whatsapp'].includes(channel) || !target || !code || !newPassword) {
-    return res.status(400).json({ error: 'All fields are required' });
+  const { userId, channel = 'telegram', target, code, newPassword } = req.body;
+  if (!['telegram', 'whatsapp'].includes(channel) || !code || !newPassword) {
+    return res.status(400).json({ error: 'Channel, OTP code, and new password are required' });
   }
   if (newPassword.length < 6) {
     return res.status(400).json({ error: 'New password must be at least 6 characters' });
   }
 
-  const cleanTarget = normalizeTarget(channel, target);
-  const otpRow = verifyOtpRecord({ channel, target: cleanTarget, purpose: 'recovery', code });
+  let user = null;
+  if (userId) {
+    user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  } else if (target) {
+    user = findUserByChannelTarget(channel, normalizeTarget(channel, target));
+  }
+  if (!user) return res.status(404).json({ error: 'User not found' });
+
+  const expectedTarget = channel === 'telegram' ? user.telegram_chat_id : user.phone;
+  const otpRow = verifyOtpRecord({
+    channel,
+    target: expectedTarget,
+    purpose: 'recovery',
+    code,
+    userId: user.id
+  });
   if (!otpRow) {
     return res.status(400).json({ error: 'Invalid or expired recovery OTP' });
   }
-
-  const user = findUserByChannelTarget(channel, cleanTarget);
-  if (!user) return res.status(404).json({ error: 'User not found' });
 
   const hash = bcrypt.hashSync(newPassword, 10);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, user.id);
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   syncUserToPg(updated);
 
-  res.json({ ok: true, message: 'Password reset successful. You can now log in.' });
+  res.json({ ok: true, message: `Password reset successful for @${user.username}. You can now log in.` });
 });
 
 // 6. Webhooks for Telegram Bot & WhatsApp Cloud API (+ Cross-App Story/Fragment Bridge)
@@ -518,6 +669,56 @@ router.post('/whatsapp/baileys/connect', requireAdminKey, async (req, res) => {
 router.post('/whatsapp/baileys/logout', requireAdminKey, async (req, res) => {
   const status = await logoutBaileys();
   res.json(status);
+});
+
+// 8. Admin-Only Production Wipe (clears test users, posts, media, chats; preserves Baileys WhatsApp session)
+router.post('/admin/wipe-all', requireAdminKey, async (req, res) => {
+  try {
+    const tables = [
+      'post_search_chunks',
+      'user_search_chunks',
+      'group_messages',
+      'group_members',
+      'groups',
+      'channel_posts',
+      'channels',
+      'chat_locks',
+      'notes',
+      'user_settings',
+      'notifications',
+      'messages',
+      'story_replies',
+      'story_reactions',
+      'stories',
+      'comment_reactions',
+      'comments',
+      'post_reactions',
+      'posts',
+      'follows',
+      'otp_codes',
+      'users'
+    ];
+    for (const tbl of tables) {
+      try { db.exec(`DELETE FROM ${tbl}`); } catch {}
+    }
+
+    const uploadsDir = path.join(__dirname, '..', 'uploads');
+    let deletedFiles = 0;
+    if (fs.existsSync(uploadsDir)) {
+      for (const f of fs.readdirSync(uploadsDir)) {
+        if (f === '.gitkeep') continue;
+        try {
+          fs.rmSync(path.join(uploadsDir, f), { recursive: true, force: true });
+          deletedFiles += 1;
+        } catch {}
+      }
+    }
+
+    const pgResult = await wipeAllAppDataFromPg();
+    res.json({ ok: true, sqliteWiped: true, deletedUploadFiles: deletedFiles, ...pgResult });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to wipe database' });
+  }
 });
 
 module.exports = { router, createAndSendOtp };

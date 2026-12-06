@@ -504,6 +504,85 @@ for (const col of [
   try { db.exec(col); } catch {}
 }
 
+// Performance indexes for fast, lag-free lookups
+const INDEX_STATEMENTS = [
+  'CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username))',
+  'CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone)',
+  'CREATE INDEX IF NOT EXISTS idx_users_telegram ON users(telegram_chat_id)',
+  'CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_posts_user_created ON posts(user_id, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_posts_cat_created ON posts(category, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_comments_post_created ON comments(post_id, created_at)',
+  'CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(following_id)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, receiver_id, created_at)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(receiver_id, is_read)',
+  'CREATE INDEX IF NOT EXISTS idx_stories_expires ON stories(expires_at, user_id)',
+  'CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_otp_lookup ON otp_codes(channel, target, purpose, used, expires_at)'
+];
+for (const idxSql of INDEX_STATEMENTS) {
+  try { db.exec(idxSql); } catch {}
+}
+
+// Chunked search index tables for instant prefix/token search without full-table LIKE scans
+db.exec(`
+  CREATE TABLE IF NOT EXISTS user_search_chunks (
+    chunk TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (chunk, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS post_search_chunks (
+    chunk TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    PRIMARY KEY (chunk, post_id)
+  );
+`);
+
+function buildSearchChunks(text) {
+  const words = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const chunks = new Set();
+  for (const w of words) {
+    if (w.length < 2) continue;
+    const maxLen = Math.min(w.length, 14);
+    for (let len = 2; len <= maxLen; len++) {
+      chunks.add(w.slice(0, len));
+      if (chunks.size >= 45) return Array.from(chunks);
+    }
+    if (w.length > 14) chunks.add(w);
+  }
+  return Array.from(chunks);
+}
+
+function indexUserSearchChunks(user) {
+  if (!user?.id) return;
+  try {
+    db.prepare('DELETE FROM user_search_chunks WHERE user_id = ?').run(user.id);
+    const chunks = buildSearchChunks(`${user.username || ''} ${user.name || ''} ${user.bio || ''} ${user.location || ''}`);
+    const ins = db.prepare('INSERT OR IGNORE INTO user_search_chunks (chunk, user_id) VALUES (?, ?)');
+    for (const c of chunks) {
+      ins.run(c, user.id);
+    }
+  } catch {}
+}
+
+function indexPostSearchChunks(post) {
+  if (!post?.id) return;
+  try {
+    db.prepare('DELETE FROM post_search_chunks WHERE post_id = ?').run(post.id);
+    const chunks = buildSearchChunks(`${post.content || ''} ${post.feeling || ''} ${post.location_tag || ''}`);
+    const ins = db.prepare('INSERT OR IGNORE INTO post_search_chunks (chunk, post_id) VALUES (?, ?)');
+    for (const c of chunks) {
+      ins.run(c, post.id);
+    }
+  } catch {}
+}
+
 // Normalize existing rows so videos -> 'vibe' and text-only non-shared -> 'fragment'
 db.exec(`
   UPDATE posts SET category = 'vibe' WHERE media_type = 'video' AND (category IS NULL OR category = 'post');
@@ -631,6 +710,12 @@ function seedDatabase() {
   insertStory.run(uuidv4(), users[1].id, 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=800&q=80', 'image', 'Beach vibes 🌊', '', now - 900000, expires);
 }
 
-seedDatabase();
+if (process.env.SEED_DEMO_DATA === 'true') {
+  seedDatabase();
+}
+
+db.buildSearchChunks = buildSearchChunks;
+db.indexUserSearchChunks = indexUserSearchChunks;
+db.indexPostSearchChunks = indexPostSearchChunks;
 
 module.exports = db;
