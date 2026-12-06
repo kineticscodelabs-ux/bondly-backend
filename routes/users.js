@@ -76,7 +76,14 @@ router.get('/search', authMiddleware, (req, res) => {
     [{ event_type: 'search', entity_type: 'search', entity_id: q, metadata: { query: q } }],
     req.app.get('io')
   );
-  res.json({ users: rankUsersForExplore(req.userId, users), posts });
+  const followSet = new Set(
+    db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
+  );
+  const enrichedUsers = rankUsersForExplore(req.userId, users).map((u) => ({
+    ...u,
+    isFollowing: followSet.has(u.id)
+  }));
+  res.json({ users: enrichedUsers, posts });
 });
 
 router.get('/suggestions', authMiddleware, (req, res) => {

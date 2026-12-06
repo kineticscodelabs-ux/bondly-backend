@@ -309,71 +309,93 @@ router.post('/:id/react', authMiddleware, (req, res) => {
 });
 
 router.post('/:id/comments', authMiddleware, (req, res) => {
-  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
-  if (!post) return res.status(404).json({ error: 'Post not found' });
+  try {
+    const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found' });
 
-  const content = (req.body.content || '').trim();
-  const parentId = req.body.parentId || null;
-  if (!content) return res.status(400).json({ error: 'Comment cannot be empty' });
-  const mod = analyzeTextSafety(content);
-  if (!mod.safe) {
-    return res.status(400).json({ error: mod.reasons[0] || 'Comment blocked by AI moderation' });
-  }
+    const actor = db.prepare('SELECT id, name FROM users WHERE id = ?').get(req.userId);
+    if (!actor) return res.status(401).json({ error: 'Session expired — please sign in again' });
 
-  const authorSettings = db.prepare('SELECT comment_audience, hidden_words FROM user_settings WHERE user_id = ?').get(post.user_id);
-  if (authorSettings && post.user_id !== req.userId) {
-    if (authorSettings.comment_audience === 'none') {
-      return res.status(403).json({ error: 'Comments are turned off by the author' });
+    const content = (req.body.content || '').trim();
+    const parentId = req.body.parentId || null;
+    if (!content) return res.status(400).json({ error: 'Comment cannot be empty' });
+    const mod = analyzeTextSafety(content);
+    if (!mod.safe) {
+      return res.status(400).json({ error: mod.reasons[0] || 'Comment blocked by AI moderation' });
     }
-    if (authorSettings.comment_audience === 'followers') {
-      const isFollower = db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, post.user_id);
-      if (!isFollower) {
-        return res.status(403).json({ error: 'Only followers can comment on this post' });
+
+    const authorSettings = db.prepare('SELECT comment_audience, hidden_words FROM user_settings WHERE user_id = ?').get(post.user_id);
+    if (authorSettings && post.user_id !== req.userId) {
+      if (authorSettings.comment_audience === 'none') {
+        return res.status(403).json({ error: 'Comments are turned off by the author' });
+      }
+      if (authorSettings.comment_audience === 'followers') {
+        const isFollower = db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, post.user_id);
+        if (!isFollower) {
+          return res.status(403).json({ error: 'Only followers can comment on this post' });
+        }
       }
     }
-  }
-  if (authorSettings?.hidden_words) {
-    const words = authorSettings.hidden_words.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
-    const lower = content.toLowerCase();
-    if (words.some((w) => lower.includes(w))) {
-      return res.status(400).json({ error: 'Comment contains a word filtered by the author' });
+    if (authorSettings?.hidden_words) {
+      const words = authorSettings.hidden_words.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
+      const lower = content.toLowerCase();
+      if (words.some((w) => lower.includes(w))) {
+        return res.status(400).json({ error: 'Comment contains a word filtered by the author' });
+      }
     }
-  }
 
-  const id = uuidv4();
-  db.prepare('INSERT INTO comments (id, post_id, user_id, parent_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-    id, post.id, req.userId, parentId, content, Date.now()
-  );
-
-  const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
-  if (parentId) {
-    const parentComment = db.prepare('SELECT user_id FROM comments WHERE id = ?').get(parentId);
-    if (parentComment) {
-      createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
-        userId: parentComment.user_id,
-        actorId: req.userId,
-        type: 'reply',
-        entityId: post.id,
-        message: `${actor.name} replied to your comment: "${content.slice(0, 40)}"`
-      });
+    let validParentId = null;
+    if (parentId) {
+      const parentComment = db.prepare('SELECT id, user_id FROM comments WHERE id = ? AND post_id = ?').get(parentId, post.id);
+      if (parentComment) validParentId = parentComment.id;
     }
-  } else {
-    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
-      userId: post.user_id,
-      actorId: req.userId,
-      type: 'comment',
-      entityId: post.id,
-      message: `${actor.name} commented on your post: "${content.slice(0, 40)}"`
-    });
-  }
 
-  ingestTelemetryBatch(
-    req.userId,
-    [{ event_type: 'comment', entity_type: post.category || 'post', entity_id: post.id }],
-    req.app.get('io')
-  );
-  const updated = hydratePost(post, req.userId);
-  res.status(201).json({ post: updated });
+    const id = uuidv4();
+    db.prepare('INSERT INTO comments (id, post_id, user_id, parent_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      id, post.id, req.userId, validParentId, content, Date.now()
+    );
+
+    try {
+      if (validParentId) {
+        const parentComment = db.prepare('SELECT user_id FROM comments WHERE id = ?').get(validParentId);
+        if (parentComment) {
+          createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+            userId: parentComment.user_id,
+            actorId: req.userId,
+            type: 'reply',
+            entityId: post.id,
+            message: `${actor.name} replied to your comment: "${content.slice(0, 40)}"`
+          });
+        }
+      } else {
+        createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+          userId: post.user_id,
+          actorId: req.userId,
+          type: 'comment',
+          entityId: post.id,
+          message: `${actor.name} commented on your post: "${content.slice(0, 40)}"`
+        });
+      }
+    } catch (notifErr) {
+      console.error('Comment notification error:', notifErr);
+    }
+
+    try {
+      ingestTelemetryBatch(
+        req.userId,
+        [{ event_type: 'comment', entity_type: post.category || 'post', entity_id: post.id }],
+        req.app.get('io')
+      );
+    } catch (mlErr) {
+      console.error('Comment telemetry error:', mlErr);
+    }
+
+    const updated = hydratePost(post, req.userId);
+    res.status(201).json({ post: updated });
+  } catch (err) {
+    console.error('Add comment error:', err);
+    res.status(500).json({ error: err?.message || 'Failed to add comment' });
+  }
 });
 
 router.delete('/:postId/comments/:commentId', authMiddleware, (req, res) => {
