@@ -50,7 +50,14 @@ function isOtpLocked(key) {
 }
 
 function normalizePhoneDigits(raw) {
-  return String(raw || '').replace(/[^\d]/g, '');
+  let digits = String(raw || '').replace(/[^\d]/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10) {
+    digits = `91${digits}`;
+  }
+  return digits;
 }
 
 function normalizeTarget(channel, raw) {

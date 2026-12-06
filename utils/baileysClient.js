@@ -276,18 +276,36 @@ async function sendWhatsAppViaBaileys(phone, text) {
   if (!isBaileysConnected()) {
     throw new Error('Baileys is not connected');
   }
-  const digits = String(phone || '').replace(/[^\d]/g, '');
-  if (digits.length < 8) {
-    throw new Error('Invalid WhatsApp phone number');
+  let digits = String(phone || '').replace(/[^\d]/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10) {
+    digits = `91${digits}`;
+  }
+  if (digits.length < 10) {
+    throw new Error('Invalid WhatsApp phone number (include country code, e.g. +91...)');
   }
 
   const jid = `${digits}@s.whatsapp.net`;
-  const [check] = await sock.onWhatsApp(jid);
-  if (!check?.exists) {
-    throw new Error('This number is not registered on WhatsApp');
+  let targetJid = jid;
+  try {
+    const res1 = await sock.onWhatsApp(jid);
+    const check = Array.isArray(res1) ? res1[0] : null;
+    if (check && check.exists === false) {
+      throw new Error('This number is not registered on WhatsApp');
+    }
+    if (check?.jid) {
+      targetJid = check.jid;
+    }
+  } catch (err) {
+    if (err?.message === 'This number is not registered on WhatsApp') {
+      throw err;
+    }
+    // If onWhatsApp lookup itself failed/timed out in Baileys v7, fall back to direct send
   }
 
-  await sock.sendMessage(check.jid, { text });
+  await sock.sendMessage(targetJid, { text });
   return { delivered: true, mode: 'baileys' };
 }
 
