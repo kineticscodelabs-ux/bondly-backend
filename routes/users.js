@@ -103,12 +103,23 @@ router.put(
         const location = req.body.location !== undefined ? req.body.location.trim() : user.location;
         const website = req.body.website !== undefined ? req.body.website.trim() : (user.website || '');
         const gender = req.body.gender !== undefined ? req.body.gender.trim() : (user.gender || 'Prefer not to say');
-        const avatar = req.files?.avatar?.[0]
-          ? (await uploadMediaFile(req.files.avatar[0])).url
-          : user.avatar;
-        const cover = req.files?.cover?.[0]
-          ? (await uploadMediaFile(req.files.cover[0])).url
-          : user.cover;
+        let avatar = user.avatar;
+        if (req.body.removeAvatar === 'true' || req.body.removeAvatar === true) {
+          avatar = `https://api.dicebear.com/9.x/initials/svg?seed=${encodeURIComponent(name)}`;
+        } else if (req.files?.avatar?.[0]) {
+          avatar = (await uploadMediaFile(req.files.avatar[0])).url;
+        } else if (req.body.avatarUrl && /^https?:\/\//i.test(req.body.avatarUrl.trim())) {
+          avatar = req.body.avatarUrl.trim();
+        }
+
+        let cover = user.cover;
+        if (req.body.removeCover === 'true' || req.body.removeCover === true) {
+          cover = '';
+        } else if (req.files?.cover?.[0]) {
+          cover = (await uploadMediaFile(req.files.cover[0])).url;
+        } else if (req.body.coverUrl && /^https?:\/\//i.test(req.body.coverUrl.trim())) {
+          cover = req.body.coverUrl.trim();
+        }
 
         db.prepare(`
           UPDATE users SET name = ?, bio = ?, location = ?, website = ?, gender = ?, avatar = ?, cover = ? WHERE id = ?
