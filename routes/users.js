@@ -61,7 +61,7 @@ router.get('/search', authMiddleware, (req, res) => {
     const fallbackPosts = db.prepare(`
       SELECT p.* FROM posts p
       JOIN users u ON u.id = p.user_id
-      WHERE p.content LIKE ? OR u.name LIKE ? OR u.username LIKE ?
+      WHERE COALESCE(p.is_archived, 0) = 0 AND (p.content LIKE ? OR u.name LIKE ? OR u.username LIKE ?)
       ORDER BY p.created_at DESC
       LIMIT 20
     `).all(like, like, like);
@@ -70,7 +70,7 @@ router.get('/search', authMiddleware, (req, res) => {
     }
   }
 
-  const posts = rankPostsForUser(req.userId, rawPosts.map((p) => hydratePost(p, req.userId))).posts;
+  const posts = rankPostsForUser(req.userId, rawPosts.filter((p) => !p.is_archived).map((p) => hydratePost(p, req.userId))).posts;
   ingestTelemetryBatch(
     req.userId,
     [{ event_type: 'search', entity_type: 'search', entity_id: q, metadata: { query: q } }],
@@ -125,7 +125,7 @@ router.get('/:id', authMiddleware, (req, res) => {
   const followingCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE follower_id = ?').get(user.id).c;
   const isFollowing = !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, user.id);
 
-  const rawPosts = db.prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY is_pinned DESC, pin_order ASC, created_at DESC').all(user.id);
+  const rawPosts = db.prepare('SELECT * FROM posts WHERE user_id = ? AND COALESCE(is_archived, 0) = 0 ORDER BY is_pinned DESC, pin_order ASC, created_at DESC').all(user.id);
   const posts = rawPosts.map((p) => hydratePost(p, req.userId));
 
   res.json({

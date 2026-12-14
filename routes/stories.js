@@ -15,7 +15,7 @@ router.get('/', authMiddleware, (req, res) => {
     SELECT s.*, u.name as author_name, u.username as author_username, u.avatar as author_avatar
     FROM stories s
     JOIN users u ON u.id = s.user_id
-    WHERE s.expires_at > ?
+    WHERE s.expires_at > ? AND COALESCE(s.is_archived, 0) = 0
     ORDER BY s.created_at ASC
   `).all(now);
 
@@ -124,6 +124,35 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
     console.error('Create story error:', err);
     res.status(500).json({ error: 'Failed to upload story' });
   }
+});
+
+router.get('/archived', authMiddleware, (req, res) => {
+  try {
+    const now = Date.now();
+    const rows = db.prepare(`
+      SELECT * FROM stories
+      WHERE user_id = ? AND (COALESCE(is_archived, 0) = 1 OR expires_at <= ?)
+      ORDER BY created_at DESC
+    `).all(req.userId, now);
+    const stories = rows.map((s) => ({
+      ...s,
+      music: s.music_json ? (() => { try { return JSON.parse(s.music_json); } catch { return null; } })() : null,
+      layout: s.layout_json ? (() => { try { return JSON.parse(s.layout_json); } catch { return null; } })() : null
+    }));
+    res.json({ stories });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load archived stories' });
+  }
+});
+
+router.post('/:id/archive', authMiddleware, (req, res) => {
+  const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(req.params.id);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+  if (story.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
+  const nextArchived = story.is_archived ? 0 : 1;
+  db.prepare('UPDATE stories SET is_archived = ? WHERE id = ?').run(nextArchived, story.id);
+  const updated = db.prepare('SELECT * FROM stories WHERE id = ?').get(story.id);
+  res.json({ archived: !!nextArchived, story: updated });
 });
 
 router.delete('/:id', authMiddleware, (req, res) => {

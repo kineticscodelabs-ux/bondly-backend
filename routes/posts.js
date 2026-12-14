@@ -41,7 +41,7 @@ router.get('/feed', authMiddleware, (req, res) => {
   const validCategories = ['post', 'fragment', 'vibe'];
   const now = Date.now();
 
-  const whereParts = ['(p.scheduled_at IS NULL OR p.scheduled_at <= ?)'];
+  const whereParts = ['(p.scheduled_at IS NULL OR p.scheduled_at <= ?)', 'COALESCE(p.is_archived, 0) = 0'];
   const params = [now];
   if (validCategories.includes(category)) {
     whereParts.push('p.category = ?');
@@ -136,6 +136,7 @@ router.get('/explore', authMiddleware, (req, res) => {
       p.shares_count
     ) as score
     FROM posts p
+    WHERE COALESCE(p.is_archived, 0) = 0
     ORDER BY score DESC, p.created_at DESC
     LIMIT 60
   `).all();
@@ -521,6 +522,30 @@ router.post('/:id/pin', authMiddleware, (req, res) => {
   db.prepare('UPDATE posts SET is_pinned = ? WHERE id = ?').run(nextPinned, post.id);
   const updated = db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id);
   res.json({ post: hydratePost(updated, req.userId) });
+});
+
+router.get('/archived', authMiddleware, (req, res) => {
+  try {
+    const rows = db.prepare(`
+      SELECT * FROM posts
+      WHERE user_id = ? AND COALESCE(is_archived, 0) = 1
+      ORDER BY created_at DESC
+    `).all(req.userId);
+    res.json({ posts: rows.map((p) => hydratePost(p, req.userId)) });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load archived posts' });
+  }
+});
+
+router.post('/:id/archive', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.user_id !== req.userId) return res.status(403).json({ error: 'Only author can archive this post' });
+  const nextArchived = post.is_archived ? 0 : 1;
+  db.prepare('UPDATE posts SET is_archived = ?, updated_at = ? WHERE id = ?').run(nextArchived, Date.now(), post.id);
+  const updated = db.prepare('SELECT * FROM posts WHERE id = ?').get(post.id);
+  syncPostToPg(updated);
+  res.json({ archived: !!nextArchived, post: hydratePost(updated, req.userId) });
 });
 
 router.get('/saved', authMiddleware, (req, res) => {

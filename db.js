@@ -588,6 +588,8 @@ db.exec(`
   );
 `);
 try { db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE posts ADD COLUMN is_archived INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE stories ADD COLUMN is_archived INTEGER DEFAULT 0'); } catch {}
 
 function buildSearchChunks(text) {
   const words = String(text || '')
