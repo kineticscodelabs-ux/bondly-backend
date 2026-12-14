@@ -589,7 +589,11 @@ db.exec(`
 `);
 try { db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE posts ADD COLUMN is_archived INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE posts ADD COLUMN audience TEXT DEFAULT \'public\''); } catch {}
+try { db.exec('ALTER TABLE posts ADD COLUMN audience_users TEXT DEFAULT \'[]\''); } catch {}
 try { db.exec('ALTER TABLE stories ADD COLUMN is_archived INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE stories ADD COLUMN audience TEXT DEFAULT \'public\''); } catch {}
+try { db.exec('ALTER TABLE stories ADD COLUMN audience_users TEXT DEFAULT \'[]\''); } catch {}
 
 function buildSearchChunks(text) {
   const words = String(text || '')

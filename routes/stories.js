@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
-const { createNotification, archiveDeletedRecord } = require('../utils/helpers');
+const { createNotification, archiveDeletedRecord, canViewByAudience } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { deleteStoryFromPg } = require('../utils/pgSync');
 
@@ -19,9 +19,14 @@ router.get('/', authMiddleware, (req, res) => {
     ORDER BY s.created_at ASC
   `).all(now);
 
+  const hideStoryOwners = new Set(
+    db.prepare(`SELECT user_id FROM user_relations WHERE target_id = ? AND type = 'hide_story'`).all(req.userId).map((r) => r.user_id)
+  );
   const grouped = {};
   const seenStoryKeys = new Set();
   for (const s of rows) {
+    if (hideStoryOwners.has(s.user_id)) continue;
+    if (!canViewByAudience(req.userId, s.user_id, s.audience, s.audience_users)) continue;
     const dedupKey = `${s.user_id}:${s.text_content || ''}:${s.media_url || ''}`;
     if (seenStoryKeys.has(dedupKey)) continue;
     seenStoryKeys.add(dedupKey);
@@ -98,7 +103,13 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
     const id = uuidv4();
     const now = Date.now();
     const expiresAt = now + 24 * 60 * 60 * 1000;
-    const audience = req.body.audience === 'close_friends' ? 'close_friends' : 'public';
+    const validAudiences = ['public', 'followers', 'close_friends', 'exclude', 'only'];
+    const audience = validAudiences.includes(req.body.audience) ? req.body.audience : 'public';
+    let audienceUsers = '[]';
+    try {
+      const parsedAud = typeof req.body.audienceUsers === 'string' ? JSON.parse(req.body.audienceUsers) : req.body.audienceUsers;
+      if (Array.isArray(parsedAud)) audienceUsers = JSON.stringify(parsedAud.filter(Boolean));
+    } catch {}
     const stickerPollQ = (req.body.stickerPollQ || '').trim();
     const stickerPollOpts = req.body.stickerPollOpts
       ? JSON.stringify(String(req.body.stickerPollOpts).split(',').map((s) => s.trim()).filter(Boolean))
@@ -114,9 +125,9 @@ router.post('/', authMiddleware, upload.single('media'), async (req, res) => {
       : '';
 
     db.prepare(`
-      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, audience, sticker_poll_q, sticker_poll_opts, sticker_poll_votes, countdown_label, countdown_at, link_url, music_json, layout_json, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, musicJson, layoutJson, now, expiresAt);
+      INSERT INTO stories (id, user_id, media_url, media_type, text_content, bg_color, audience, audience_users, sticker_poll_q, sticker_poll_opts, sticker_poll_votes, countdown_label, countdown_at, link_url, music_json, layout_json, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, req.userId, mediaUrl, mediaType, textContent, bgColor, audience, audienceUsers, stickerPollQ, stickerPollOpts, countdownLabel, countdownAt, linkUrl, musicJson, layoutJson, now, expiresAt);
 
     req.app.get('io')?.emit('story:new', { id, userId: req.userId });
     res.status(201).json({ id });

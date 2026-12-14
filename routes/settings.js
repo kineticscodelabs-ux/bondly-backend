@@ -47,7 +47,8 @@ function getRelations(userId) {
   return {
     closeFriends: rows.filter((r) => r.type === 'close_friend'),
     blocked: rows.filter((r) => r.type === 'blocked'),
-    restricted: rows.filter((r) => r.type === 'restricted')
+    restricted: rows.filter((r) => r.type === 'restricted'),
+    hideStory: rows.filter((r) => r.type === 'hide_story')
   };
 }
 
@@ -105,7 +106,7 @@ router.put('/', authMiddleware, (req, res) => {
 
 router.post('/relations', authMiddleware, (req, res) => {
   const { targetId, type, action } = req.body;
-  if (!['close_friend', 'blocked', 'restricted'].includes(type)) {
+  if (!['close_friend', 'blocked', 'restricted', 'hide_story'].includes(type)) {
     return res.status(400).json({ error: 'Invalid relation type' });
   }
   if (!targetId || targetId === req.userId) {

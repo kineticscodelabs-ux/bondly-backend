@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
-const { hydratePost, createNotification, archiveDeletedRecord } = require('../utils/helpers');
+const { hydratePost, createNotification, archiveDeletedRecord, canViewByAudience } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncPostToPg, deletePostFromPg } = require('../utils/pgSync');
 const { analyzeTextSafety } = require('./ai');
@@ -70,6 +70,7 @@ router.get('/feed', authMiddleware, (req, res) => {
   let posts = rawPosts
     .filter((p) => !blockedSet.has(p.user_id))
     .filter((p) => !p.is_trial || p.user_id === req.userId || !followSet.has(p.user_id))
+    .filter((p) => canViewByAudience(req.userId, p.user_id, p.audience, p.audience_users))
     .map((p) => hydratePost(p, req.userId));
 
   if (sort === 'custom') {
@@ -145,6 +146,7 @@ router.get('/explore', authMiddleware, (req, res) => {
   );
   const posts = rawPosts
     .filter((p) => !blockedSet.has(p.user_id))
+    .filter((p) => canViewByAudience(req.userId, p.user_id, p.audience, p.audience_users))
     .map((p) => hydratePost(p, req.userId));
   const ranked = rankPostsForUser(req.userId, posts, { mood: req.query.mood });
   res.json({ posts: ranked.posts, ml: { effectiveMood: ranked.effectiveMood } });
@@ -225,17 +227,25 @@ router.post(
         if (collabUser && collabUser.id !== req.userId) collabUserId = collabUser.id;
       }
 
+      const validAudiences = ['public', 'followers', 'close_friends', 'exclude', 'only'];
+      const audience = validAudiences.includes(req.body.audience) ? req.body.audience : 'public';
+      let audienceUsers = '[]';
+      try {
+        const parsedAud = typeof req.body.audienceUsers === 'string' ? JSON.parse(req.body.audienceUsers) : req.body.audienceUsers;
+        if (Array.isArray(parsedAud)) audienceUsers = JSON.stringify(parsedAud.filter(Boolean));
+      } catch {}
+
       const id = uuidv4();
       const now = Date.now();
       db.prepare(`
-        INSERT INTO posts (id, user_id, content, media_url, media_type, media_urls, category, is_trial, feeling, location_tag, poll_question, poll_options, poll_votes, scheduled_at, collab_user_id, ama_question, music_json, shared_post_id, shares_count, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, NULL, 0, ?, ?)
+        INSERT INTO posts (id, user_id, content, media_url, media_type, media_urls, category, is_trial, feeling, location_tag, poll_question, poll_options, poll_votes, scheduled_at, collab_user_id, ama_question, music_json, audience, audience_users, shared_post_id, shares_count, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
       `).run(
         id, req.userId, content, mediaUrl, mediaType,
         mediaUrls.length ? JSON.stringify(mediaUrls) : '',
         category, isTrial, feeling, locationTag,
         pollQuestion, pollOptions.length ? JSON.stringify(pollOptions) : '',
-        scheduledAt, collabUserId, amaQuestion, musicJson, now, now
+        scheduledAt, collabUserId, amaQuestion, musicJson, audience, audienceUsers, now, now
       );
 
       const rawPost = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);

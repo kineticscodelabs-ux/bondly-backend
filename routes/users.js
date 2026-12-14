@@ -2,7 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
-const { getPublicUser, hydratePost, createNotification } = require('../utils/helpers');
+const { getPublicUser, hydratePost, createNotification, canViewByAudience } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncUserToPg } = require('../utils/pgSync');
 const { rankUsersForExplore, rankPostsForUser, ingestTelemetryBatch } = require('../utils/mlEngine');
@@ -70,7 +70,12 @@ router.get('/search', authMiddleware, (req, res) => {
     }
   }
 
-  const posts = rankPostsForUser(req.userId, rawPosts.filter((p) => !p.is_archived).map((p) => hydratePost(p, req.userId))).posts;
+  const posts = rankPostsForUser(
+    req.userId,
+    rawPosts
+      .filter((p) => !p.is_archived && canViewByAudience(req.userId, p.user_id, p.audience, p.audience_users))
+      .map((p) => hydratePost(p, req.userId))
+  ).posts;
   ingestTelemetryBatch(
     req.userId,
     [{ event_type: 'search', entity_type: 'search', entity_id: q, metadata: { query: q } }],
@@ -126,7 +131,9 @@ router.get('/:id', authMiddleware, (req, res) => {
   const isFollowing = !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, user.id);
 
   const rawPosts = db.prepare('SELECT * FROM posts WHERE user_id = ? AND COALESCE(is_archived, 0) = 0 ORDER BY is_pinned DESC, pin_order ASC, created_at DESC').all(user.id);
-  const posts = rawPosts.map((p) => hydratePost(p, req.userId));
+  const posts = rawPosts
+    .filter((p) => canViewByAudience(req.userId, p.user_id, p.audience, p.audience_users))
+    .map((p) => hydratePost(p, req.userId));
 
   res.json({
     user: {

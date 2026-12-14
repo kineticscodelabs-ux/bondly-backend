@@ -225,9 +225,38 @@ function archiveDeletedRecord(userId, entityType, record, originalCreatedAt = 0)
   }
 }
 
+function canViewByAudience(viewerId, ownerId, audience = 'public', audienceUsersJson = '[]', ctx = {}) {
+  if (!viewerId || viewerId === ownerId) return true;
+  if (ctx.hideStorySet?.has(viewerId)) return false;
+
+  const mode = audience || 'public';
+  if (mode === 'public') return true;
+
+  let list = [];
+  try {
+    const parsed = typeof audienceUsersJson === 'string' ? JSON.parse(audienceUsersJson) : audienceUsersJson;
+    if (Array.isArray(parsed)) list = parsed;
+  } catch {}
+
+  if (mode === 'followers') {
+    return !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(viewerId, ownerId);
+  }
+  if (mode === 'close_friends') {
+    return !!db.prepare(`SELECT 1 FROM user_relations WHERE user_id = ? AND target_id = ? AND type = 'close_friend'`).get(ownerId, viewerId);
+  }
+  if (mode === 'exclude') {
+    return !list.includes(viewerId);
+  }
+  if (mode === 'only') {
+    return list.includes(viewerId);
+  }
+  return true;
+}
+
 module.exports = {
   getPublicUser,
   createNotification,
   hydratePost,
-  archiveDeletedRecord
+  archiveDeletedRecord,
+  canViewByAudience
 };
