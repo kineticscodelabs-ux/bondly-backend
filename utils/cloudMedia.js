@@ -37,7 +37,9 @@ async function uploadToCloudinary(file) {
   const resourceType =
     file.mimetype.startsWith('video/') || file.mimetype.startsWith('audio/')
       ? 'video'
-      : 'image';
+      : file.mimetype.startsWith('image/')
+      ? 'image'
+      : 'raw';
   const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`, {
     method: 'POST',
     body: form
@@ -82,6 +84,16 @@ async function uploadMediaFile(file) {
     : file.mimetype.startsWith('image/')
     ? 'image'
     : 'file';
+
+  if (mediaType === 'file' && isSupabaseConfigured()) {
+    try {
+      const url = await uploadToSupabase(file);
+      fs.unlink(file.path, () => {});
+      return { url, mediaType };
+    } catch (err) {
+      console.warn('[CloudMedia] Supabase failed for file, falling back:', err.message);
+    }
+  }
 
   if (isCloudinaryConfigured()) {
     try {
