@@ -583,7 +583,43 @@ router.get('/telegram-file/:fileId', async (req, res) => {
   }
 });
 
-// 12. Story Emoji Slider Rating
+// 12. Resolve Instagram /share/<code> short link redirect -> /p/ or /reel/ embed URL
+const embedResolveCache = new Map();
+router.get('/resolve-embed', authMiddleware, async (req, res) => {
+  const rawUrl = String(req.query.url || '').trim();
+  if (!/^https?:\/\/(?:www\.|m\.)?instagram\.com\/share\/[A-Za-z0-9_-]+/i.test(rawUrl)) {
+    return res.status(400).json({ error: 'Invalid Instagram share URL' });
+  }
+  const cached = embedResolveCache.get(rawUrl);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json(cached.data);
+  }
+  try {
+    const resp = await fetch(rawUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(4000)
+    });
+    const loc = resp.headers.get('location') || '';
+    const m = loc.match(/https?:\/\/(?:www\.|m\.)?instagram\.com\/(?:[A-Za-z0-9._]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i);
+    if (!m) {
+      return res.status(404).json({ error: 'Could not resolve Instagram post from share link' });
+    }
+    const kind = m[1].toLowerCase() === 'p' ? 'p' : 'reel';
+    const data = {
+      provider: 'instagram',
+      label: kind === 'reel' ? 'Instagram Reel' : 'Instagram Post',
+      resolvedUrl: loc,
+      embedUrl: `https://www.instagram.com/${kind}/${m[2]}/embed/`
+    };
+    embedResolveCache.set(rawUrl, { data, expiresAt: Date.now() + 60 * 60 * 1000 });
+    res.json(data);
+  } catch {
+    res.status(502).json({ error: 'Failed to resolve Instagram share link' });
+  }
+});
+
+// 13. Story Emoji Slider Rating
 router.post('/stories/:id/slider', authMiddleware, (req, res) => {
   const value = Math.max(0, Math.min(100, Number(req.body.value) || 0));
   const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(req.params.id);
