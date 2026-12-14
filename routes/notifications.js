@@ -9,7 +9,7 @@ router.get('/', authMiddleware, (req, res) => {
   const rows = db.prepare(`
     SELECT n.*, u.name as actor_name, u.username as actor_username, u.avatar as actor_avatar
     FROM notifications n
-    JOIN users u ON u.id = n.actor_id
+    LEFT JOIN users u ON u.id = n.actor_id
     WHERE n.user_id = ?
     ORDER BY n.created_at DESC
     LIMIT 50

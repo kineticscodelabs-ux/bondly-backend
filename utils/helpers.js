@@ -28,14 +28,16 @@ function getPublicUser(user) {
 function createNotification(io, onlineUsers, { userId, actorId, type, entityId = '', message }) {
   if (!userId || userId === actorId) return null;
 
-  const prefs = db.prepare('SELECT notif_likes, notif_comments, notif_follows, notif_messages, quiet_mode FROM user_settings WHERE user_id = ?').get(userId);
-  if (prefs) {
-    if (prefs.quiet_mode === 1) return null;
-    if ((type === 'reaction' || type === 'story_reaction') && prefs.notif_likes === 0) return null;
-    if ((type === 'comment' || type === 'reply' || type === 'story_reply') && prefs.notif_comments === 0) return null;
-    if (type === 'follow' && prefs.notif_follows === 0) return null;
-    if (type === 'message' && prefs.notif_messages === 0) return null;
-  }
+  try {
+    const prefs = db.prepare('SELECT notif_likes, notif_comments, notif_follows, notif_messages, quiet_mode FROM user_settings WHERE user_id = ?').get(userId);
+    if (prefs) {
+      if (prefs.quiet_mode === 1) return null;
+      if ((type === 'reaction' || type === 'story_reaction') && prefs.notif_likes === 0) return null;
+      if ((type === 'comment' || type === 'reply' || type === 'story_reply') && prefs.notif_comments === 0) return null;
+      if (type === 'follow' && prefs.notif_follows === 0) return null;
+      if (type === 'message' && prefs.notif_messages === 0) return null;
+    }
+  } catch {}
 
   const id = uuidv4();
   const createdAt = Date.now();
