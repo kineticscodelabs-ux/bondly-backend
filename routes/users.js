@@ -84,9 +84,17 @@ router.get('/search', authMiddleware, (req, res) => {
   const followSet = new Set(
     db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
   );
+  const pendingSet = new Set(
+    db.prepare('SELECT target_id FROM follow_requests WHERE requester_id = ?').all(req.userId).map((r) => r.target_id)
+  );
+  const privateSet = new Set(
+    db.prepare('SELECT user_id FROM user_settings WHERE is_private = 1').all().map((r) => r.user_id)
+  );
   const enrichedUsers = rankUsersForExplore(req.userId, users).map((u) => ({
     ...u,
-    isFollowing: followSet.has(u.id)
+    isFollowing: followSet.has(u.id),
+    hasPendingRequest: pendingSet.has(u.id),
+    isPrivate: privateSet.has(u.id)
   }));
   res.json({ users: enrichedUsers, posts });
 });
@@ -110,12 +118,20 @@ router.get('/suggestions', authMiddleware, (req, res) => {
   const followingSet = new Set(
     db.prepare('SELECT following_id FROM follows WHERE follower_id = ?').all(req.userId).map((r) => r.following_id)
   );
+  const pendingSet = new Set(
+    db.prepare('SELECT target_id FROM follow_requests WHERE requester_id = ?').all(req.userId).map((r) => r.target_id)
+  );
+  const privateSet = new Set(
+    db.prepare('SELECT user_id FROM user_settings WHERE is_private = 1').all().map((r) => r.user_id)
+  );
 
   const result = rankUsersForExplore(
     req.userId,
     users.map((u) => ({
       ...u,
-      isFollowing: followingSet.has(u.id)
+      isFollowing: followingSet.has(u.id),
+      hasPendingRequest: pendingSet.has(u.id),
+      isPrivate: privateSet.has(u.id)
     }))
   );
 
