@@ -233,7 +233,8 @@ async function syncUserToPg(user) {
     await p.query(
       `INSERT INTO bondly_users (id, name, username, email, password_hash, phone, telegram_chat_id, two_fa_enabled, two_fa_channel, avatar, cover, bio, location, website, gender, created_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-       ON CONFLICT (username) DO UPDATE SET
+       ON CONFLICT (id) DO UPDATE SET
+         username = EXCLUDED.username,
          name = EXCLUDED.name,
          password_hash = COALESCE(EXCLUDED.password_hash, bondly_users.password_hash),
          phone = EXCLUDED.phone,

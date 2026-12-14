@@ -146,6 +146,20 @@ router.put(
         if (!user) return res.status(404).json({ error: 'User not found' });
 
         const name = req.body.name?.trim() || user.name;
+        let nextUsername = user.username;
+        if (req.body.username !== undefined && req.body.username.trim() !== '') {
+          const cleanUsername = req.body.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+          if (cleanUsername.length < 3) {
+            return res.status(400).json({ error: 'Username must be at least 3 alphanumeric characters' });
+          }
+          const taken = db
+            .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?')
+            .get(cleanUsername, req.userId);
+          if (taken) {
+            return res.status(409).json({ error: 'Username already taken' });
+          }
+          nextUsername = cleanUsername;
+        }
         const bio = req.body.bio !== undefined ? req.body.bio.trim() : user.bio;
         const location = req.body.location !== undefined ? req.body.location.trim() : user.location;
         const website = req.body.website !== undefined ? req.body.website.trim() : (user.website || '');
@@ -169,8 +183,8 @@ router.put(
         }
 
         db.prepare(`
-          UPDATE users SET name = ?, bio = ?, location = ?, website = ?, gender = ?, avatar = ?, cover = ? WHERE id = ?
-        `).run(name, bio, location, website, gender, avatar, cover, req.userId);
+          UPDATE users SET name = ?, username = ?, bio = ?, location = ?, website = ?, gender = ?, avatar = ?, cover = ? WHERE id = ?
+        `).run(name, nextUsername, bio, location, website, gender, avatar, cover, req.userId);
 
         const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
         db.indexUserSearchChunks?.(updated);
