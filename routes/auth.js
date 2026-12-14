@@ -59,7 +59,7 @@ router.post('/signup', (req, res) => {
 
 router.post('/login', async (req, res) => {
   try {
-    const { identifier, password } = req.body;
+    const { identifier, password, trustedDeviceToken, trustedDeviceTokens } = req.body;
     if (!identifier || !password) {
       return res.status(400).json({ error: 'Email/username and password are required' });
     }
@@ -69,7 +69,22 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    if (user.two_fa_enabled) {
+    let isTrustedDevice = false;
+    const candidateTokens = [
+      ...(trustedDeviceToken ? [trustedDeviceToken] : []),
+      ...(Array.isArray(trustedDeviceTokens) ? trustedDeviceTokens : [])
+    ];
+    for (const dt of candidateTokens) {
+      try {
+        const decoded = jwt.verify(dt, JWT_SECRET);
+        if (decoded?.purpose === 'trusted_device' && decoded?.userId === user.id) {
+          isTrustedDevice = true;
+          break;
+        }
+      } catch {}
+    }
+
+    if (user.two_fa_enabled && !isTrustedDevice) {
       const channel = user.two_fa_channel || 'whatsapp';
       const target = channel === 'telegram' ? user.telegram_chat_id : user.phone;
       if (target) {

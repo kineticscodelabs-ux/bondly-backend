@@ -329,7 +329,7 @@ router.post('/2fa/toggle', authMiddleware, (req, res) => {
 });
 
 router.post('/2fa/verify', (req, res) => {
-  const { userId, code } = req.body;
+  const { userId, code, trustDevice } = req.body;
   if (!userId || !code) {
     return res.status(400).json({ error: 'User ID and 2FA code are required' });
   }
@@ -346,7 +346,10 @@ router.post('/2fa/verify', (req, res) => {
   }
 
   const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '7d' });
-  res.json({ token, user: getPublicUser(user) });
+  const trustedDeviceToken = trustDevice
+    ? jwt.sign({ userId: user.id, purpose: 'trusted_device' }, JWT_SECRET, { expiresIn: '30d' })
+    : null;
+  res.json({ token, trustedDeviceToken, user: getPublicUser(user) });
 });
 
 // 5. Account Recovery (Forgot Password via Telegram (default) / WhatsApp OTP — Username Priority -> Phone/Telegram Multi-Account)
@@ -365,9 +368,9 @@ function lookupRecoveryAccounts(identifier) {
   const raw = String(identifier || '').trim();
   if (!raw) return { matchType: null, accounts: [] };
 
-  // Priority 1: Exact Username match (1 account)
+  // Priority 1: Exact Username or Email match (1 account)
   const cleanUsername = raw.replace(/^@/, '').toLowerCase();
-  const byUsername = db.prepare('SELECT * FROM users WHERE LOWER(username) = ?').get(cleanUsername);
+  const byUsername = db.prepare('SELECT * FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?').get(cleanUsername, cleanUsername);
   if (byUsername) {
     return { matchType: 'username', accounts: [byUsername] };
   }
@@ -431,15 +434,18 @@ router.post('/recovery/request', async (req, res) => {
       return res.status(404).json({ error: 'No account found with this contact' });
     }
 
-    // Prefer Telegram; fallback to WhatsApp only if user didn't force Telegram or Telegram isn't linked
+    // Prefer requested channel, but automatically fall back to whichever contact channel is linked
     let deliveryTarget = channel === 'telegram' ? user.telegram_chat_id : user.phone;
-    if (!deliveryTarget && channel === 'telegram' && user.phone && !req.body.channel) {
+    if (!deliveryTarget && channel === 'telegram' && user.phone) {
       channel = 'whatsapp';
       deliveryTarget = user.phone;
+    } else if (!deliveryTarget && channel === 'whatsapp' && user.telegram_chat_id) {
+      channel = 'telegram';
+      deliveryTarget = user.telegram_chat_id;
     }
     if (!deliveryTarget) {
       return res.status(400).json({
-        error: `This account (@${user.username}) does not have ${channel === 'telegram' ? 'Telegram' : 'WhatsApp'} linked`
+        error: `No WhatsApp number or Telegram Chat ID is linked to @${user.username}. Link one in Settings -> Account & 2FA Security.`
       });
     }
 
