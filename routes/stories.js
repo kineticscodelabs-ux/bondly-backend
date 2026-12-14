@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
-const { createNotification } = require('../utils/helpers');
+const { createNotification, archiveDeletedRecord } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { deleteStoryFromPg } = require('../utils/pgSync');
 
@@ -131,6 +131,7 @@ router.delete('/:id', authMiddleware, (req, res) => {
   if (!story) return res.status(404).json({ error: 'Story not found' });
   if (story.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
 
+  archiveDeletedRecord(story.user_id, 'story', story, story.created_at);
   db.prepare('DELETE FROM stories WHERE id = ?').run(story.id);
   deleteStoryFromPg(story.id);
   res.json({ deletedId: story.id });

@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
-const { hydratePost, createNotification } = require('../utils/helpers');
+const { hydratePost, createNotification, archiveDeletedRecord } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncPostToPg, deletePostFromPg } = require('../utils/pgSync');
 const { analyzeTextSafety } = require('./ai');
@@ -280,6 +280,7 @@ router.delete('/:id', authMiddleware, (req, res) => {
   if (!post) return res.status(404).json({ error: 'Post not found' });
   if (post.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
 
+  archiveDeletedRecord(post.user_id, 'post', post, post.created_at);
   db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
   deletePostFromPg(post.id);
   res.json({ deletedId: post.id });
@@ -436,6 +437,7 @@ router.delete('/:postId/comments/:commentId', authMiddleware, (req, res) => {
     return res.status(403).json({ error: 'Not authorized' });
   }
 
+  archiveDeletedRecord(comment.user_id, 'comment', comment, comment.created_at);
   db.prepare('DELETE FROM comments WHERE id = ? OR parent_id = ?').run(comment.id, comment.id);
   ingestTelemetryBatch(
     req.userId,

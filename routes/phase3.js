@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload, uploadAny } = require('../middleware/upload');
-const { hydratePost } = require('../utils/helpers');
+const { hydratePost, archiveDeletedRecord } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 
 const router = express.Router();
@@ -142,9 +142,10 @@ router.post(
 );
 
 router.delete('/notes/:id', authMiddleware, (req, res) => {
-  const note = db.prepare('SELECT id, user_id FROM notes WHERE id = ?').get(req.params.id);
+  const note = db.prepare('SELECT * FROM notes WHERE id = ?').get(req.params.id);
   if (!note) return res.status(404).json({ error: 'Note not found' });
   if (note.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
+  archiveDeletedRecord(note.user_id, 'note', note, note.created_at);
   db.prepare('DELETE FROM notes WHERE id = ?').run(note.id);
   res.json({ deletedId: note.id });
 });

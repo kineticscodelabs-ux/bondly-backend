@@ -3,7 +3,7 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { uploadAny } = require('../middleware/upload');
-const { createNotification } = require('../utils/helpers');
+const { createNotification, archiveDeletedRecord } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { sendWhatsAppMessage, sendTelegramMessage } = require('../utils/messagingOtp');
 const { deleteMessageFromPg, syncMessageToPg, clearChatInPg } = require('../utils/pgSync');
@@ -302,6 +302,10 @@ router.delete('/:messageId', authMiddleware, (req, res) => {
   }
 
   if (mode === 'unsend') {
+    archiveDeletedRecord(msg.sender_id, 'message_unsent', msg, msg.created_at);
+    if (msg.receiver_id && msg.receiver_id !== msg.sender_id) {
+      archiveDeletedRecord(msg.receiver_id, 'message_unsent', msg, msg.created_at);
+    }
     db.prepare('DELETE FROM messages WHERE id = ?').run(msg.id);
     deleteMessageFromPg(msg.id);
     emitToPair(req, msg.sender_id, msg.receiver_id, 'message:deleted', { messageId: msg.id });
@@ -309,6 +313,10 @@ router.delete('/:messageId', authMiddleware, (req, res) => {
   }
 
   // mode === 'everyone'
+  archiveDeletedRecord(msg.sender_id, 'message_deleted_for_everyone', msg, msg.created_at);
+  if (msg.receiver_id && msg.receiver_id !== msg.sender_id) {
+    archiveDeletedRecord(msg.receiver_id, 'message_deleted_for_everyone', msg, msg.created_at);
+  }
   db.prepare(`
     UPDATE messages SET deleted_for_everyone = 1, content = '', media_url = '', media_type = '', reaction = ''
     WHERE id = ?

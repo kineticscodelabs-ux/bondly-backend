@@ -199,8 +199,27 @@ function hydratePost(post, currentUserId) {
   };
 }
 
+function archiveDeletedRecord(userId, entityType, record, originalCreatedAt = 0) {
+  if (!userId || !entityType || !record) return;
+  try {
+    const id = uuidv4();
+    const originalId = String(record.id || id);
+    const createdAt = Number(originalCreatedAt || record.created_at || 0);
+    db.prepare(`
+      INSERT INTO deleted_data_archive (id, user_id, entity_type, original_id, payload, original_created_at, deleted_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, userId, entityType, originalId, JSON.stringify(record), createdAt, Date.now());
+    try {
+      require('./pgSync').schedulePgSync?.();
+    } catch {}
+  } catch (err) {
+    console.error('archiveDeletedRecord error:', err?.message || err);
+  }
+}
+
 module.exports = {
   getPublicUser,
   createNotification,
-  hydratePost
+  hydratePost,
+  archiveDeletedRecord
 };

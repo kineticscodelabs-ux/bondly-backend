@@ -142,4 +142,110 @@ router.post('/password', authMiddleware, (req, res) => {
   res.json({ ok: true, message: 'Password updated successfully' });
 });
 
+router.get('/export-all-data', authMiddleware, (req, res) => {
+  try {
+    const uid = req.userId;
+    const account = db.prepare(`
+      SELECT id, name, username, email, phone, telegram_chat_id, bio, location, website, gender,
+             verified_human, radar_opt_in, city, avatar, cover, two_fa_enabled, two_fa_channel, created_at
+      FROM users WHERE id = ?
+    `).get(uid);
+    if (!account) return res.status(404).json({ error: 'User not found' });
+
+    const safeAll = (sql, ...params) => {
+      try { return db.prepare(sql).all(...params); } catch { return []; }
+    };
+    const safeGet = (sql, ...params) => {
+      try { return db.prepare(sql).get(...params) || null; } catch { return null; }
+    };
+
+    const deletedRows = safeAll(
+      'SELECT * FROM deleted_data_archive WHERE user_id = ? ORDER BY original_created_at ASC, deleted_at ASC',
+      uid
+    ).map((row) => {
+      let parsed = row.payload;
+      try { parsed = JSON.parse(row.payload); } catch {}
+      return {
+        archive_id: row.id,
+        entity_type: row.entity_type,
+        original_id: row.original_id,
+        original_created_at: row.original_created_at,
+        deleted_at: row.deleted_at,
+        data: parsed
+      };
+    });
+
+    const deletedByType = (types) => deletedRows.filter((r) => types.includes(r.entity_type));
+
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      platform: 'Bondly',
+      note: 'Complete chronological account data archive (first to last, including deleted and unsent items).',
+      account,
+      settings: getOrCreateSettings(uid),
+      connections: {
+        followers: safeAll(
+          'SELECT f.follower_id, u.username, u.name, f.created_at FROM follows f LEFT JOIN users u ON u.id = f.follower_id WHERE f.following_id = ? ORDER BY f.created_at ASC',
+          uid
+        ),
+        following: safeAll(
+          'SELECT f.following_id, u.username, u.name, f.created_at FROM follows f LEFT JOIN users u ON u.id = f.following_id WHERE f.follower_id = ? ORDER BY f.created_at ASC',
+          uid
+        ),
+        relations: safeAll('SELECT target_id, type, created_at FROM user_relations WHERE user_id = ? ORDER BY created_at ASC', uid)
+      },
+      posts: {
+        active: safeAll('SELECT * FROM posts WHERE user_id = ? ORDER BY created_at ASC', uid),
+        deleted: deletedByType(['post'])
+      },
+      comments: {
+        active: safeAll('SELECT * FROM comments WHERE user_id = ? ORDER BY created_at ASC', uid),
+        deleted: deletedByType(['comment'])
+      },
+      stories: {
+        active: safeAll('SELECT * FROM stories WHERE user_id = ? ORDER BY created_at ASC', uid),
+        deleted: deletedByType(['story'])
+      },
+      directMessagesAndMyChat: {
+        allStoredIncludingCleared: safeAll(
+          'SELECT * FROM messages WHERE sender_id = ? OR receiver_id = ? ORDER BY created_at ASC',
+          uid,
+          uid
+        ),
+        unsentAndDeletedForEveryone: deletedByType(['message_unsent', 'message_deleted_for_everyone', 'message'])
+      },
+      notes: {
+        active: safeAll('SELECT * FROM notes WHERE user_id = ? ORDER BY created_at ASC', uid),
+        deleted: deletedByType(['note'])
+      },
+      groups: {
+        memberships: safeAll(
+          'SELECT gm.group_id, g.name, gm.role, gm.joined_at FROM group_members gm LEFT JOIN groups g ON g.id = gm.group_id WHERE gm.user_id = ? ORDER BY gm.joined_at ASC',
+          uid
+        ),
+        messagesSent: safeAll('SELECT * FROM group_messages WHERE sender_id = ? ORDER BY created_at ASC', uid)
+      },
+      reactions: {
+        postReactions: safeAll('SELECT * FROM post_reactions WHERE user_id = ? ORDER BY created_at ASC', uid),
+        commentReactions: safeAll('SELECT * FROM comment_reactions WHERE user_id = ?', uid),
+        storyReactions: safeAll('SELECT * FROM story_reactions WHERE user_id = ? ORDER BY created_at ASC', uid),
+        storyReplies: safeAll('SELECT * FROM story_replies WHERE user_id = ? ORDER BY created_at ASC', uid)
+      },
+      notifications: safeAll('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at ASC', uid),
+      mlProfile: safeGet('SELECT * FROM user_ml_profiles WHERE user_id = ?', uid),
+      telemetryEvents: safeAll('SELECT * FROM user_telemetry_events WHERE user_id = ? ORDER BY created_at ASC', uid),
+      deletedArchiveAll: deletedRows
+    };
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const safeUser = (account.username || 'user').replace(/[^a-zA-Z0-9._-]/g, '_');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="bondly-all-data-${safeUser}-${dateTag}.json"`);
+    res.send(JSON.stringify(payload, null, 2));
+  } catch (err) {
+    console.error('Export all data error:', err);
+    res.status(500).json({ error: 'Failed to export user data' });
+  }
+});
+
 module.exports = { router, getOrCreateSettings };

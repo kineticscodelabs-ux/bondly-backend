@@ -181,6 +181,15 @@ async function ensureTables(p) {
       poll_votes TEXT DEFAULT '{}',
       created_at BIGINT
     );
+    CREATE TABLE IF NOT EXISTS bondly_deleted_data_archive (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      original_id TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      original_created_at BIGINT DEFAULT 0,
+      deleted_at BIGINT NOT NULL
+    );
   `);
 
   const alterCols = [
@@ -375,6 +384,14 @@ async function syncAllToPg() {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (id) DO UPDATE SET is_read = EXCLUDED.is_read`,
         [n.id, n.user_id, n.actor_id, n.type, n.entity_id || '', n.message, n.is_read ? 1 : 0, n.created_at]
+      );
+    }
+    for (const d of db.prepare('SELECT * FROM deleted_data_archive').all()) {
+      await p.query(
+        `INSERT INTO bondly_deleted_data_archive (id, user_id, entity_type, original_id, payload, original_created_at, deleted_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (id) DO NOTHING`,
+        [d.id, d.user_id, d.entity_type, d.original_id, d.payload, d.original_created_at || 0, d.deleted_at]
       );
     }
     for (const st of db.prepare('SELECT * FROM user_settings').all()) {
@@ -639,6 +656,15 @@ async function initCloudSql() {
       }
     }
 
+    // 7b. Hydrate Deleted Data Archive (for Request All Data export)
+    const insArch = db.prepare('INSERT OR IGNORE INTO deleted_data_archive (id, user_id, entity_type, original_id, payload, original_created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const d of (await p.query('SELECT * FROM bondly_deleted_data_archive')).rows) {
+      const u = mapUid(d.user_id);
+      if (validUserIds.has(u)) {
+        try { insArch.run(d.id, u, d.entity_type, d.original_id, d.payload, Number(d.original_created_at) || 0, Number(d.deleted_at) || Date.now()); } catch {}
+      }
+    }
+
     // 8. Hydrate Settings & Relations
     const insSet = db.prepare(`
       INSERT OR IGNORE INTO user_settings (user_id, is_private, show_activity_status, allow_story_replies, allow_sharing, allow_tags, comment_audience, hidden_words, notif_likes, notif_comments, notif_follows, notif_messages, language, theme, updated_at)
@@ -702,6 +728,7 @@ async function wipeAllAppDataFromPg() {
   const p = getSqlPool();
   if (!p) return { pgWiped: false };
   const pgTables = [
+    'bondly_deleted_data_archive',
     'bondly_group_messages',
     'bondly_group_members',
     'bondly_groups',

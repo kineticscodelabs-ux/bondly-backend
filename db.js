@@ -561,6 +561,16 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
   CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
+  CREATE TABLE IF NOT EXISTS deleted_data_archive (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    original_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    original_created_at INTEGER DEFAULT 0,
+    deleted_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_deleted_archive_user ON deleted_data_archive(user_id, deleted_at DESC);
 `);
 
 function buildSearchChunks(text) {
