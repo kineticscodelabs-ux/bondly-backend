@@ -82,15 +82,23 @@ async function uploadMediaFile(file) {
     : 'image';
 
   if (isCloudinaryConfigured()) {
-    const url = await uploadToCloudinary(file);
-    fs.unlink(file.path, () => {});
-    return { url, mediaType };
+    try {
+      const url = await uploadToCloudinary(file);
+      fs.unlink(file.path, () => {});
+      return { url, mediaType };
+    } catch (err) {
+      console.warn('[CloudMedia] Cloudinary failed, falling back:', err.message);
+    }
   }
 
   if (isSupabaseConfigured()) {
-    const url = await uploadToSupabase(file);
-    fs.unlink(file.path, () => {});
-    return { url, mediaType };
+    try {
+      const url = await uploadToSupabase(file);
+      fs.unlink(file.path, () => {});
+      return { url, mediaType };
+    } catch (err) {
+      console.warn('[CloudMedia] Supabase failed, falling back to local uploads:', err.message);
+    }
   }
 
   return { url: `/uploads/${file.filename}`, mediaType };

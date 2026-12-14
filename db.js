@@ -357,6 +357,8 @@ db.exec(`
     notif_comments INTEGER DEFAULT 1,
     notif_follows INTEGER DEFAULT 1,
     notif_messages INTEGER DEFAULT 1,
+    quiet_mode INTEGER DEFAULT 0,
+    feed_weights TEXT DEFAULT '{"closeFriends":50,"following":30,"explore":20}',
     language TEXT DEFAULT 'English',
     theme TEXT DEFAULT 'light',
     updated_at INTEGER NOT NULL,
@@ -500,7 +502,11 @@ for (const col of [
   'ALTER TABLE posts ADD COLUMN pin_order INTEGER DEFAULT 0',
   "ALTER TABLE posts ADD COLUMN music_json TEXT DEFAULT ''",
   "ALTER TABLE stories ADD COLUMN music_json TEXT DEFAULT ''",
-  "ALTER TABLE stories ADD COLUMN layout_json TEXT DEFAULT ''"
+  "ALTER TABLE stories ADD COLUMN layout_json TEXT DEFAULT ''",
+  "ALTER TABLE user_settings ADD COLUMN quiet_mode INTEGER DEFAULT 0",
+  'ALTER TABLE user_settings ADD COLUMN feed_weights TEXT DEFAULT \'{"closeFriends":50,"following":30,"explore":20}\'',
+  "ALTER TABLE groups ADD COLUMN max_members INTEGER DEFAULT 50",
+  "ALTER TABLE groups ADD COLUMN pod_topic TEXT DEFAULT ''"
 ]) {
   try { db.exec(col); } catch {}
 }
