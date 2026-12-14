@@ -523,4 +523,41 @@ router.post('/:id/pin', authMiddleware, (req, res) => {
   res.json({ post: hydratePost(updated, req.userId) });
 });
 
+router.get('/saved', authMiddleware, (req, res) => {
+  try {
+    const rows = db.prepare(`
+      SELECT p.* FROM saved_posts sp
+      JOIN posts p ON p.id = sp.post_id
+      WHERE sp.user_id = ?
+      ORDER BY sp.created_at DESC
+    `).all(req.userId);
+    res.json({ posts: rows.map((p) => hydratePost(p, req.userId)) });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load saved posts' });
+  }
+});
+
+router.post('/:id/save', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT id FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  const existing = db.prepare('SELECT 1 FROM saved_posts WHERE user_id = ? AND post_id = ?').get(req.userId, post.id);
+  if (existing) {
+    db.prepare('DELETE FROM saved_posts WHERE user_id = ? AND post_id = ?').run(req.userId, post.id);
+    return res.json({ saved: false });
+  }
+  db.prepare('INSERT INTO saved_posts (user_id, post_id, created_at) VALUES (?, ?, ?)').run(req.userId, post.id, Date.now());
+  res.json({ saved: true });
+});
+
+router.post('/:id/report', authMiddleware, (req, res) => {
+  const post = db.prepare('SELECT id FROM posts WHERE id = ?').get(req.params.id);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  const reason = (req.body?.reason || 'Inappropriate content').trim().slice(0, 300);
+  db.prepare(`
+    INSERT INTO reports (id, reporter_id, target_type, target_id, reason, status, created_at)
+    VALUES (?, ?, 'post', ?, ?, 'open', ?)
+  `).run(uuidv4(), req.userId, post.id, reason, Date.now());
+  res.json({ ok: true });
+});
+
 module.exports = router;

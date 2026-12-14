@@ -181,8 +181,16 @@ function hydratePost(post, currentUserId) {
     }
   }
 
+  let isSaved = false;
+  if (currentUserId) {
+    try {
+      isSaved = !!db.prepare('SELECT 1 FROM saved_posts WHERE user_id = ? AND post_id = ?').get(currentUserId, post.id);
+    } catch {}
+  }
+
   return {
     ...post,
+    isSaved,
     media_urls: post.media_urls ? JSON.parse(post.media_urls) : [],
     poll_options: post.poll_options ? JSON.parse(post.poll_options) : [],
     poll_votes: post.poll_votes ? JSON.parse(post.poll_votes) : {},

@@ -26,10 +26,12 @@ function emitToPair(req, uid1, uid2, event, payload) {
 
 router.get('/conversations', authMiddleware, (req, res) => {
   const users = db.prepare(`
-    SELECT id, name, username, avatar, bio, location
-    FROM users
-    WHERE id != ?
-    ORDER BY name ASC
+    SELECT u.id, u.name, u.username, u.avatar, u.bio, u.location, u.last_seen,
+           COALESCE(us.show_activity_status, 1) as show_activity_status
+    FROM users u
+    LEFT JOIN user_settings us ON us.user_id = u.id
+    WHERE u.id != ?
+    ORDER BY u.name ASC
   `).all(req.userId);
 
   const onlineUsers = req.app.get('onlineUsers');
@@ -52,8 +54,14 @@ router.get('/conversations', authMiddleware, (req, res) => {
 
     return {
       user: {
-        ...u,
-        online: !!(onlineUsers?.get(u.id)?.size > 0)
+        id: u.id,
+        name: u.name,
+        username: u.username,
+        avatar: u.avatar,
+        bio: u.bio,
+        location: u.location,
+        online: u.show_activity_status ? !!(onlineUsers?.get(u.id)?.size > 0) : false,
+        last_seen: u.show_activity_status ? (u.last_seen || 0) : 0
       },
       lastMessage: lastMessage || null,
       unreadCount
@@ -73,10 +81,13 @@ router.get('/conversations', authMiddleware, (req, res) => {
 
 router.get('/:userId', authMiddleware, (req, res) => {
   const peerId = req.params.userId;
-  db.prepare(`
+  const markRes = db.prepare(`
     UPDATE messages SET is_read = 1
     WHERE sender_id = ? AND receiver_id = ? AND is_read = 0
   `).run(peerId, req.userId);
+  if (markRes.changes > 0) {
+    emitToPair(req, req.userId, peerId, 'message:read', { by: req.userId, peerId });
+  }
 
   const messages = db.prepare(`
     SELECT m.*,

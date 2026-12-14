@@ -411,6 +411,27 @@ io.on('connection', (socket) => {
     io.to(`live:${streamId}`).emit('live:reaction', { id: Date.now() + Math.random(), emoji });
   });
 
+  // Live Stream WebRTC Broadcast Signaling (1-to-many host -> viewers)
+  socket.on('live:watcher-join', ({ streamId, hostId }) => {
+    if (!streamId || !hostId) return;
+    emitToUser(hostId, 'live:watcher-join', { streamId, watcherId: userId });
+  });
+
+  socket.on('live:offer', ({ to, streamId, offer }) => {
+    if (!to || !streamId || !offer) return;
+    emitToUser(to, 'live:offer', { from: userId, streamId, offer });
+  });
+
+  socket.on('live:answer', ({ to, streamId, answer }) => {
+    if (!to || !streamId || !answer) return;
+    emitToUser(to, 'live:answer', { from: userId, streamId, answer });
+  });
+
+  socket.on('live:ice', ({ to, streamId, candidate }) => {
+    if (!to || !streamId || !candidate) return;
+    emitToUser(to, 'live:ice', { from: userId, streamId, candidate });
+  });
+
   // Co-Vibe Watch Together & Vanish Screenshot Alert
   socket.on('covibe:join', ({ roomId }) => {
     if (roomId) socket.join(`covibe:${roomId}`);
@@ -431,6 +452,9 @@ io.on('connection', (socket) => {
       set.delete(socket.id);
       if (set.size === 0) {
         onlineUsers.delete(userId);
+        try {
+          db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(Date.now(), userId);
+        } catch {}
       }
     }
     io.emit('presence:update', Array.from(onlineUsers.keys()));

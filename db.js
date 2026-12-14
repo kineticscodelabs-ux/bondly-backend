@@ -571,7 +571,23 @@ db.exec(`
     deleted_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_deleted_archive_user ON deleted_data_archive(user_id, deleted_at DESC);
+  CREATE TABLE IF NOT EXISTS saved_posts (
+    user_id TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, post_id)
+  );
+  CREATE TABLE IF NOT EXISTS reports (
+    id TEXT PRIMARY KEY,
+    reporter_id TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT DEFAULT 'open',
+    created_at INTEGER NOT NULL
+  );
 `);
+try { db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER DEFAULT 0'); } catch {}
 
 function buildSearchChunks(text) {
   const words = String(text || '')

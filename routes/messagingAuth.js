@@ -754,4 +754,42 @@ router.post('/admin/wipe-all', requireAdminKey, async (req, res) => {
   }
 });
 
+router.get('/admin/reports', requireAdminKey, (req, res) => {
+  try {
+    const reports = db.prepare(`
+      SELECT r.*, u.username as reporter_username, u.name as reporter_name,
+             p.content as post_content, p.media_url as post_media_url, pu.username as post_author_username
+      FROM reports r
+      LEFT JOIN users u ON u.id = r.reporter_id
+      LEFT JOIN posts p ON r.target_type = 'post' AND p.id = r.target_id
+      LEFT JOIN users pu ON pu.id = p.user_id
+      ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END, r.created_at DESC
+      LIMIT 50
+    `).all();
+    res.json({ reports });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load reports' });
+  }
+});
+
+router.post('/admin/reports/:id/resolve', requireAdminKey, (req, res) => {
+  try {
+    const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(req.params.id);
+    if (!report) return res.status(404).json({ error: 'Report not found' });
+    const action = req.body?.action || 'dismiss';
+    if (action === 'delete_post' && report.target_type === 'post') {
+      const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(report.target_id);
+      if (post) {
+        require('../utils/helpers').archiveDeletedRecord(post.user_id, 'post', post, post.created_at);
+        db.prepare('DELETE FROM posts WHERE id = ?').run(post.id);
+        require('../utils/pgSync').deletePostFromPg?.(post.id);
+      }
+    }
+    db.prepare('UPDATE reports SET status = ? WHERE id = ?').run(action === 'delete_post' ? 'removed' : 'dismissed', report.id);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to resolve report' });
+  }
+});
+
 module.exports = { router, createAndSendOtp };
