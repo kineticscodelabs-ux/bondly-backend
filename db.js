@@ -586,6 +586,14 @@ db.exec(`
     status TEXT DEFAULT 'open',
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS follow_requests (
+    requester_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (requester_id, target_id),
+    FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (target_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 try { db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE posts ADD COLUMN is_archived INTEGER DEFAULT 0'); } catch {}

@@ -2,7 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
 const { upload } = require('../middleware/upload');
-const { getPublicUser, hydratePost, createNotification, canViewByAudience } = require('../utils/helpers');
+const { getPublicUser, hydratePost, createNotification, canViewPrivateAccount, canViewByAudience } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { syncUserToPg } = require('../utils/pgSync');
 const { rankUsersForExplore, rankPostsForUser, ingestTelemetryBatch } = require('../utils/mlEngine');
@@ -122,6 +122,38 @@ router.get('/suggestions', authMiddleware, (req, res) => {
   res.json({ users: result });
 });
 
+router.get('/follow-requests', authMiddleware, (req, res) => {
+  const requests = db.prepare(`
+    SELECT fr.requester_id as id, u.name, u.username, u.avatar, fr.created_at
+    FROM follow_requests fr
+    JOIN users u ON u.id = fr.requester_id
+    WHERE fr.target_id = ?
+    ORDER BY fr.created_at DESC
+  `).all(req.userId);
+  res.json({ requests });
+});
+
+router.post('/follow-requests/:requesterId/respond', authMiddleware, (req, res) => {
+  const requesterId = req.params.requesterId;
+  const action = req.body?.action === 'accept' ? 'accept' : 'reject';
+  const existingReq = db.prepare('SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?').get(requesterId, req.userId);
+  if (!existingReq) return res.status(404).json({ error: 'Follow request not found' });
+
+  db.prepare('DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?').run(requesterId, req.userId);
+  if (action === 'accept') {
+    db.prepare('INSERT OR IGNORE INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(requesterId, req.userId, Date.now());
+    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+      userId: requesterId,
+      actorId: req.userId,
+      type: 'follow',
+      entityId: req.userId,
+      message: `${actor?.name || 'Someone'} accepted your follow request`
+    });
+  }
+  res.json({ ok: true, action });
+});
+
 router.get('/:id', authMiddleware, (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE id = ? OR username = ?').get(req.params.id, req.params.id);
   if (!user) return res.status(404).json({ error: 'User not found' });
@@ -129,8 +161,13 @@ router.get('/:id', authMiddleware, (req, res) => {
   const followersCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?').get(user.id).c;
   const followingCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE follower_id = ?').get(user.id).c;
   const isFollowing = !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, user.id);
+  const isPrivate = !!db.prepare('SELECT is_private FROM user_settings WHERE user_id = ?').get(user.id)?.is_private;
+  const hasPendingRequest = !!db.prepare('SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?').get(req.userId, user.id);
+  const canViewContent = user.id === req.userId || !isPrivate || isFollowing;
 
-  const rawPosts = db.prepare('SELECT * FROM posts WHERE user_id = ? AND COALESCE(is_archived, 0) = 0 ORDER BY is_pinned DESC, pin_order ASC, created_at DESC').all(user.id);
+  const rawPosts = canViewContent
+    ? db.prepare('SELECT * FROM posts WHERE user_id = ? AND COALESCE(is_archived, 0) = 0 ORDER BY is_pinned DESC, pin_order ASC, created_at DESC').all(user.id)
+    : [];
   const posts = rawPosts
     .filter((p) => canViewByAudience(req.userId, p.user_id, p.audience, p.audience_users))
     .map((p) => hydratePost(p, req.userId));
@@ -140,7 +177,10 @@ router.get('/:id', authMiddleware, (req, res) => {
       ...getPublicUser(user),
       followersCount,
       followingCount,
-      isFollowing
+      isFollowing,
+      isPrivate,
+      hasPendingRequest,
+      canViewContent
     },
     posts
   });
@@ -222,29 +262,53 @@ router.post('/:id/follow', authMiddleware, (req, res) => {
 
   const existing = db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(req.userId, targetId);
   let isFollowing = false;
+  let requested = false;
 
   if (existing) {
     db.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').run(req.userId, targetId);
     isFollowing = false;
   } else {
-    db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(req.userId, targetId, Date.now());
-    isFollowing = true;
-    const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
-    createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
-      userId: targetId,
-      actorId: req.userId,
-      type: 'follow',
-      entityId: req.userId,
-      message: `${actor.name} started following you`
-    });
+    const isTargetPrivate = !!db.prepare('SELECT is_private FROM user_settings WHERE user_id = ?').get(targetId)?.is_private;
+    if (isTargetPrivate) {
+      const existingReq = db.prepare('SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?').get(req.userId, targetId);
+      if (existingReq) {
+        db.prepare('DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?').run(req.userId, targetId);
+        requested = false;
+      } else {
+        db.prepare('INSERT INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)').run(req.userId, targetId, Date.now());
+        requested = true;
+        const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+        createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+          userId: targetId,
+          actorId: req.userId,
+          type: 'follow_request',
+          entityId: req.userId,
+          message: `${actor.name} requested to follow you`
+        });
+      }
+    } else {
+      db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(req.userId, targetId, Date.now());
+      isFollowing = true;
+      const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+      createNotification(req.app.get('io'), req.app.get('onlineUsers'), {
+        userId: targetId,
+        actorId: req.userId,
+        type: 'follow',
+        entityId: req.userId,
+        message: `${actor.name} started following you`
+      });
+    }
   }
 
   const followersCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?').get(targetId).c;
   const followingCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE follower_id = ?').get(req.userId).c;
-  res.json({ isFollowing, followersCount, followingCount });
+  res.json({ isFollowing, requested, followersCount, followingCount });
 });
 
 router.get('/:id/followers', authMiddleware, (req, res) => {
+  if (!canViewPrivateAccount(req.userId, req.params.id)) {
+    return res.json({ users: [], isPrivateLocked: true });
+  }
   const rows = db.prepare(`
     SELECT u.id, u.name, u.username, u.avatar, u.bio
     FROM follows f
@@ -262,6 +326,9 @@ router.get('/:id/followers', authMiddleware, (req, res) => {
 });
 
 router.get('/:id/following', authMiddleware, (req, res) => {
+  if (!canViewPrivateAccount(req.userId, req.params.id)) {
+    return res.json({ users: [], isPrivateLocked: true });
+  }
   const rows = db.prepare(`
     SELECT u.id, u.name, u.username, u.avatar, u.bio
     FROM follows f

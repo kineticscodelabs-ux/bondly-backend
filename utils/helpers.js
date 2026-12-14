@@ -225,8 +225,20 @@ function archiveDeletedRecord(userId, entityType, record, originalCreatedAt = 0)
   }
 }
 
+function canViewPrivateAccount(viewerId, ownerId) {
+  if (!ownerId || !viewerId || viewerId === ownerId) return true;
+  try {
+    const st = db.prepare('SELECT is_private FROM user_settings WHERE user_id = ?').get(ownerId);
+    if (!st || !st.is_private) return true;
+    return !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(viewerId, ownerId);
+  } catch {
+    return true;
+  }
+}
+
 function canViewByAudience(viewerId, ownerId, audience = 'public', audienceUsersJson = '[]', ctx = {}) {
   if (!viewerId || viewerId === ownerId) return true;
+  if (!canViewPrivateAccount(viewerId, ownerId)) return false;
   if (ctx.hideStorySet?.has(viewerId)) return false;
 
   const mode = audience || 'public';
@@ -258,5 +270,6 @@ module.exports = {
   createNotification,
   hydratePost,
   archiveDeletedRecord,
+  canViewPrivateAccount,
   canViewByAudience
 };
