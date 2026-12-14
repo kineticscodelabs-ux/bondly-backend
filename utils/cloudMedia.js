@@ -98,6 +98,12 @@ async function uploadMediaFile(file) {
   if (isCloudinaryConfigured()) {
     try {
       const url = await uploadToCloudinary(file);
+      if (mediaType === 'file') {
+        const probe = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(3000) }).catch(() => null);
+        if (!probe || !probe.ok) {
+          throw new Error(`Cloudinary file delivery blocked (${probe?.status || 'network'})`);
+        }
+      }
       fs.unlink(file.path, () => {});
       return { url, mediaType };
     } catch (err) {
