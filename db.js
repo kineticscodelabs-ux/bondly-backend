@@ -506,7 +506,10 @@ for (const col of [
   "ALTER TABLE user_settings ADD COLUMN quiet_mode INTEGER DEFAULT 0",
   'ALTER TABLE user_settings ADD COLUMN feed_weights TEXT DEFAULT \'{"closeFriends":50,"following":30,"explore":20}\'',
   "ALTER TABLE groups ADD COLUMN max_members INTEGER DEFAULT 50",
-  "ALTER TABLE groups ADD COLUMN pod_topic TEXT DEFAULT ''"
+  "ALTER TABLE groups ADD COLUMN pod_topic TEXT DEFAULT ''",
+  "ALTER TABLE notes ADD COLUMN media_url TEXT DEFAULT ''",
+  "ALTER TABLE notes ADD COLUMN media_type TEXT DEFAULT ''",
+  "ALTER TABLE notes ADD COLUMN file_name TEXT DEFAULT ''"
 ]) {
   try { db.exec(col); } catch {}
 }

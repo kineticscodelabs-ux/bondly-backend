@@ -2,7 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
-const { upload } = require('../middleware/upload');
+const { upload, uploadAny } = require('../middleware/upload');
 const { hydratePost } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 
@@ -65,25 +65,42 @@ router.get('/notes', authMiddleware, (req, res) => {
   res.json({ notes: rows });
 });
 
-router.post('/notes', authMiddleware, (req, res) => {
-  const content = (req.body.content || '').trim();
-  const musicTag = (req.body.musicTag || '').trim();
-  const postId = req.body.postId || null;
-  if (!content) return res.status(400).json({ error: 'Note cannot be empty' });
+router.post('/notes', authMiddleware, uploadAny.single('media'), async (req, res) => {
+  try {
+    const content = (req.body.content || '').trim();
+    const musicTag = (req.body.musicTag || '').trim();
+    const postId = req.body.postId || null;
 
-  const id = uuidv4();
-  const now = Date.now();
-  const expiresAt = now + 24 * 60 * 60 * 1000;
-  db.prepare(`
-    INSERT INTO notes (id, user_id, post_id, content, music_tag, created_at, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, req.userId, postId, content.slice(0, 280), musicTag, now, expiresAt);
+    let mediaUrl = '';
+    let mediaType = '';
+    let fileName = '';
+    if (req.file) {
+      const uploaded = await uploadMediaFile(req.file);
+      mediaUrl = uploaded.url;
+      mediaType = uploaded.mediaType;
+      fileName = req.file.originalname || '';
+    }
 
-  const note = db.prepare(`
-    SELECT n.*, u.name AS author_name, u.username AS author_username, u.avatar AS author_avatar
-    FROM notes n JOIN users u ON u.id = n.user_id WHERE n.id = ?
-  `).get(id);
-  res.status(201).json({ note });
+    if (!content && !mediaUrl) {
+      return res.status(400).json({ error: 'Note cannot be empty' });
+    }
+
+    const id = uuidv4();
+    const now = Date.now();
+    const expiresAt = now + 24 * 60 * 60 * 1000;
+    db.prepare(`
+      INSERT INTO notes (id, user_id, post_id, content, music_tag, media_url, media_type, file_name, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, req.userId, postId, content.slice(0, 280), musicTag, mediaUrl, mediaType, fileName, now, expiresAt);
+
+    const note = db.prepare(`
+      SELECT n.*, u.name AS author_name, u.username AS author_username, u.avatar AS author_avatar
+      FROM notes n JOIN users u ON u.id = n.user_id WHERE n.id = ?
+    `).get(id);
+    res.status(201).json({ note });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to save note' });
+  }
 });
 
 // 5. Bondly Blend (Shared Vibe Feed between 2 friends)
