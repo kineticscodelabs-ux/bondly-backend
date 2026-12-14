@@ -232,6 +232,15 @@ router.get('/export-all-data', authMiddleware, (req, res) => {
         storyReplies: safeAll('SELECT * FROM story_replies WHERE user_id = ? ORDER BY created_at ASC', uid)
       },
       notifications: safeAll('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at ASC', uid),
+      chatLocks: safeAll('SELECT peer_id, created_at FROM chat_locks WHERE user_id = ? ORDER BY created_at ASC', uid),
+      channels: {
+        created: safeAll('SELECT * FROM channels WHERE creator_id = ? ORDER BY created_at ASC', uid),
+        posts: safeAll('SELECT * FROM channel_posts WHERE author_id = ? ORDER BY created_at ASC', uid)
+      },
+      events: safeAll('SELECT * FROM events WHERE creator_id = ? ORDER BY created_at ASC', uid),
+      marketplaceItems: safeAll('SELECT * FROM marketplace_items WHERE seller_id = ? ORDER BY created_at ASC', uid),
+      goldenPasses: safeAll('SELECT * FROM golden_passes WHERE creator_id = ? OR used_by = ? ORDER BY created_at ASC', uid, uid),
+      liveStreams: safeAll('SELECT * FROM live_streams WHERE host_id = ? ORDER BY started_at ASC', uid),
       mlProfile: safeGet('SELECT * FROM user_ml_profiles WHERE user_id = ?', uid),
       telemetryEvents: safeAll('SELECT * FROM user_telemetry_events WHERE user_id = ? ORDER BY created_at ASC', uid),
       deletedArchiveAll: deletedRows
