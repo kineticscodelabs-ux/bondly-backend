@@ -134,11 +134,29 @@ router.get('/archived', authMiddleware, (req, res) => {
       WHERE user_id = ? AND (COALESCE(is_archived, 0) = 1 OR expires_at <= ?)
       ORDER BY created_at DESC
     `).all(req.userId, now);
-    const stories = rows.map((s) => ({
-      ...s,
-      music: s.music_json ? (() => { try { return JSON.parse(s.music_json); } catch { return null; } })() : null,
-      layout: s.layout_json ? (() => { try { return JSON.parse(s.layout_json); } catch { return null; } })() : null
-    }));
+    const stories = rows.map((s) => {
+      const reactions = db.prepare(`
+        SELECT sr.*, u.name, u.username, u.avatar FROM story_reactions sr
+        JOIN users u ON u.id = sr.user_id
+        WHERE sr.story_id = ?
+        ORDER BY sr.created_at DESC
+      `).all(s.id);
+      const replies = db.prepare(`
+        SELECT sr.*, u.name, u.username, u.avatar FROM story_replies sr
+        JOIN users u ON u.id = sr.user_id
+        WHERE sr.story_id = ?
+        ORDER BY sr.created_at ASC
+      `).all(s.id);
+      return {
+        ...s,
+        sticker_poll_opts: s.sticker_poll_opts ? (() => { try { return JSON.parse(s.sticker_poll_opts); } catch { return []; } })() : [],
+        sticker_poll_votes: s.sticker_poll_votes ? (() => { try { return JSON.parse(s.sticker_poll_votes); } catch { return {}; } })() : {},
+        music: s.music_json ? (() => { try { return JSON.parse(s.music_json); } catch { return null; } })() : null,
+        layout: s.layout_json ? (() => { try { return JSON.parse(s.layout_json); } catch { return null; } })() : null,
+        reactions,
+        replies
+      };
+    });
     res.json({ stories });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Failed to load archived stories' });
