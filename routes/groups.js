@@ -2,6 +2,8 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
+const { uploadAny } = require('../middleware/upload');
+const { uploadMediaFile } = require('../utils/cloudMedia');
 const { rankGroupsForUser } = require('../utils/mlEngine');
 
 const router = express.Router();
@@ -75,50 +77,64 @@ router.get('/:groupId/messages', authMiddleware, (req, res) => {
   res.json({ messages });
 });
 
-router.post('/:groupId/messages', authMiddleware, (req, res) => {
-  const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.groupId);
-  if (!group) return res.status(404).json({ error: 'Group not found' });
+router.post('/:groupId/messages', authMiddleware, uploadAny.single('media'), async (req, res) => {
+  try {
+    const group = db.prepare('SELECT id FROM groups WHERE id = ?').get(req.params.groupId);
+    if (!group) return res.status(404).json({ error: 'Group not found' });
 
-  // Auto-join on message if not already member
-  db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)').run(
-    group.id, req.userId, 'member', Date.now()
-  );
+    // Auto-join on message if not already member
+    db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)').run(
+      group.id, req.userId, 'member', Date.now()
+    );
 
-  const content = (req.body.content || '').trim();
-  const pollQuestion = (req.body.pollQuestion || '').trim();
-  const pollOptions = Array.isArray(req.body.pollOptions)
-    ? req.body.pollOptions.map((o) => String(o).trim()).filter(Boolean)
-    : [];
+    const content = (req.body.content || '').trim();
+    const pollQuestion = (req.body.pollQuestion || '').trim();
+    const pollOptions = Array.isArray(req.body.pollOptions)
+      ? req.body.pollOptions.map((o) => String(o).trim()).filter(Boolean)
+      : [];
 
-  if (!content && (!pollQuestion || pollOptions.length < 2)) {
-    return res.status(400).json({ error: 'Message or valid poll (2+ options) required' });
+    let mediaUrl = '';
+    let mediaType = '';
+    let fileName = '';
+    if (req.file) {
+      const uploaded = await uploadMediaFile(req.file);
+      mediaUrl = uploaded.url;
+      mediaType = uploaded.mediaType;
+      fileName = req.file.originalname || '';
+    }
+
+    if (!content && !mediaUrl && (!pollQuestion || pollOptions.length < 2)) {
+      return res.status(400).json({ error: 'Message, media, or valid poll (2+ options) required' });
+    }
+
+    const id = uuidv4();
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO group_messages (id, group_id, sender_id, content, media_url, media_type, file_name, poll_question, poll_options, poll_votes, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+    `).run(
+      id, group.id, req.userId, content, mediaUrl, mediaType, fileName, pollQuestion,
+      pollOptions.length ? JSON.stringify(pollOptions) : '', now
+    );
+
+    const row = db.prepare(`
+      SELECT gm.*, u.name AS sender_name, u.username AS sender_username, u.avatar AS sender_avatar
+      FROM group_messages gm
+      JOIN users u ON u.id = gm.sender_id
+      WHERE gm.id = ?
+    `).get(id);
+
+    const msg = {
+      ...row,
+      poll_options: row.poll_options ? JSON.parse(row.poll_options) : [],
+      poll_votes: {}
+    };
+
+    req.app.get('io')?.to(`group:${group.id}`).emit('group:message', msg);
+    res.status(201).json({ message: msg });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to send group message' });
   }
-
-  const id = uuidv4();
-  const now = Date.now();
-  db.prepare(`
-    INSERT INTO group_messages (id, group_id, sender_id, content, poll_question, poll_options, poll_votes, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, '{}', ?)
-  `).run(
-    id, group.id, req.userId, content, pollQuestion,
-    pollOptions.length ? JSON.stringify(pollOptions) : '', now
-  );
-
-  const row = db.prepare(`
-    SELECT gm.*, u.name AS sender_name, u.username AS sender_username, u.avatar AS sender_avatar
-    FROM group_messages gm
-    JOIN users u ON u.id = gm.sender_id
-    WHERE gm.id = ?
-  `).get(id);
-
-  const msg = {
-    ...row,
-    poll_options: row.poll_options ? JSON.parse(row.poll_options) : [],
-    poll_votes: {}
-  };
-
-  req.app.get('io')?.to(`group:${group.id}`).emit('group:message', msg);
-  res.status(201).json({ message: msg });
 });
 
 router.post('/:groupId/polls/:messageId/vote', authMiddleware, (req, res) => {

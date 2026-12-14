@@ -510,7 +510,10 @@ for (const col of [
   "ALTER TABLE notes ADD COLUMN media_url TEXT DEFAULT ''",
   "ALTER TABLE notes ADD COLUMN media_type TEXT DEFAULT ''",
   "ALTER TABLE notes ADD COLUMN file_name TEXT DEFAULT ''",
-  "ALTER TABLE notes ADD COLUMN files_json TEXT DEFAULT ''"
+  "ALTER TABLE notes ADD COLUMN files_json TEXT DEFAULT ''",
+  "ALTER TABLE group_messages ADD COLUMN media_url TEXT DEFAULT ''",
+  "ALTER TABLE group_messages ADD COLUMN media_type TEXT DEFAULT ''",
+  "ALTER TABLE group_messages ADD COLUMN file_name TEXT DEFAULT ''"
 ]) {
   try { db.exec(col); } catch {}
 }

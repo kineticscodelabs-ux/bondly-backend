@@ -86,6 +86,13 @@ router.get('/search', authMiddleware, (req, res) => {
   res.json({ users: enrichedUsers, posts });
 });
 
+router.get('/handle/:username', authMiddleware, (req, res) => {
+  const clean = String(req.params.username || '').replace(/^@/, '').trim().toLowerCase();
+  const user = db.prepare('SELECT id, name, username, avatar FROM users WHERE LOWER(username) = ?').get(clean);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  res.json({ user });
+});
+
 router.get('/suggestions', authMiddleware, (req, res) => {
   const users = db.prepare(`
     SELECT id, name, username, avatar, bio, location

@@ -684,6 +684,26 @@ router.post('/whatsapp/baileys/logout', requireAdminKey, async (req, res) => {
   res.json(status);
 });
 
+router.get('/admin/stats', requireAdminKey, (req, res) => {
+  const usersCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+  const postsCount = db.prepare('SELECT COUNT(*) AS c FROM posts').get().c;
+  const storiesCount = db.prepare('SELECT COUNT(*) AS c FROM stories WHERE expires_at > ?').get(Date.now()).c;
+  const messagesCount = db.prepare('SELECT COUNT(*) AS c FROM messages').get().c;
+  const notificationsCount = db.prepare('SELECT COUNT(*) AS c FROM notifications').get().c;
+  const recentUsers = db
+    .prepare('SELECT id, name, username, phone, telegram_chat_id, created_at FROM users ORDER BY created_at DESC LIMIT 10')
+    .all();
+  res.json({
+    usersCount,
+    postsCount,
+    storiesCount,
+    messagesCount,
+    notificationsCount,
+    whatsapp: getBaileysDiagnostics(),
+    recentUsers
+  });
+});
+
 // 8. Admin-Only Production Wipe (clears test users, posts, media, chats; preserves Baileys WhatsApp session)
 router.post('/admin/wipe-all', requireAdminKey, async (req, res) => {
   try {

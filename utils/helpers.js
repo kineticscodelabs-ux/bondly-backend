@@ -64,10 +64,19 @@ function createNotification(io, onlineUsers, { userId, actorId, type, entityId =
 
   if (io && onlineUsers) {
     const sockets = onlineUsers.get(userId);
-    if (sockets) {
+    if (sockets && sockets.size > 0) {
       for (const sid of sockets) {
         io.to(sid).emit('notification:new', notif);
       }
+    } else {
+      try {
+        const { sendCallPushToUser } = require('./webPush');
+        sendCallPushToUser(userId, {
+          title: actor?.name ? `${actor.name} · Bondly` : 'Bondly',
+          body: message,
+          url: '/'
+        }).catch(() => {});
+      } catch {}
     }
   }
   return notif;

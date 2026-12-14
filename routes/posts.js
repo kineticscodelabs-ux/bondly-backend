@@ -11,6 +11,30 @@ const { rankPostsForUser, ingestTelemetryBatch, getOrCreatePostMeta, enrichPostM
 
 const router = express.Router();
 
+function notifyMentions(io, onlineUsers, text, actorId, actorName, postId, verb = 'mentioned you in a post') {
+  if (!text) return;
+  const matches = String(text).match(/@([a-z0-9_]{3,30})/gi);
+  if (!matches) return;
+  const seen = new Set();
+  for (const raw of matches) {
+    const uname = raw.slice(1).toLowerCase();
+    if (seen.has(uname)) continue;
+    seen.add(uname);
+    try {
+      const target = db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(uname);
+      if (target && target.id !== actorId) {
+        createNotification(io, onlineUsers, {
+          userId: target.id,
+          actorId,
+          type: 'mention',
+          entityId: postId,
+          message: `${actorName || 'Someone'} ${verb}: "${String(text).slice(0, 40)}"`
+        });
+      }
+    } catch {}
+  }
+}
+
 router.get('/feed', authMiddleware, (req, res) => {
   const category = req.query.category || 'all';
   const sort = req.query.sort || 'latest';
@@ -219,6 +243,10 @@ router.post(
       enrichPostMultimodalAsync(rawPost);
       syncPostToPg(rawPost);
       const post = hydratePost(rawPost, req.userId);
+      try {
+        const actor = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId);
+        notifyMentions(req.app.get('io'), req.app.get('onlineUsers'), content, req.userId, actor?.name, id, 'mentioned you in a post');
+      } catch {}
       if ((!scheduledAt || scheduledAt <= now) && !isTrial) {
         req.app.get('io')?.emit('post:new', post);
       }
@@ -376,6 +404,7 @@ router.post('/:id/comments', authMiddleware, (req, res) => {
           message: `${actor.name} commented on your post: "${content.slice(0, 40)}"`
         });
       }
+      notifyMentions(req.app.get('io'), req.app.get('onlineUsers'), content, req.userId, actor.name, post.id, 'mentioned you in a comment');
     } catch (notifErr) {
       console.error('Comment notification error:', notifErr);
     }
