@@ -351,4 +351,36 @@ router.post('/:messageId/react', authMiddleware, (req, res) => {
   res.json({ messageId: msg.id, reaction: nextReaction });
 });
 
+router.post('/:userId/call-log', authMiddleware, (req, res) => {
+  try {
+    const peerId = req.params.userId;
+    if (!peerId) return res.status(400).json({ error: 'Peer user required' });
+
+    const payload = {
+      callType: req.body?.callType === 'video' ? 'video' : 'audio',
+      outcome: ['completed', 'missed', 'declined'].includes(req.body?.outcome) ? req.body.outcome : 'completed',
+      startedAt: Number(req.body?.startedAt) || Date.now(),
+      endedAt: Number(req.body?.endedAt) || Date.now(),
+      durationSec: Math.max(0, Number(req.body?.durationSec) || 0),
+      bytesUsed: Math.max(0, Number(req.body?.bytesUsed) || 0)
+    };
+
+    const id = uuidv4();
+    const now = Date.now();
+    const content = JSON.stringify(payload);
+    db.prepare(`
+      INSERT INTO messages (id, sender_id, receiver_id, content, media_url, media_type, is_read, created_at)
+      VALUES (?, ?, ?, ?, '', 'call_log', 0, ?)
+    `).run(id, req.userId, peerId, content, now);
+
+    const message = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+    syncMessageToPg(message);
+    emitToPair(req, req.userId, peerId, 'message:new', message);
+    res.status(201).json({ message });
+  } catch (err) {
+    console.error('Call log error:', err);
+    res.status(500).json({ error: 'Failed to save call log' });
+  }
+});
+
 module.exports = router;
