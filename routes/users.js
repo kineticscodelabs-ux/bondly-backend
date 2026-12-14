@@ -325,6 +325,13 @@ router.get('/:id/followers', authMiddleware, (req, res) => {
   });
 });
 
+router.delete('/followers/:followerId', authMiddleware, (req, res) => {
+  const followerId = req.params.followerId;
+  db.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').run(followerId, req.userId);
+  const followersCount = db.prepare('SELECT COUNT(*) as c FROM follows WHERE following_id = ?').get(req.userId).c;
+  res.json({ ok: true, followersCount });
+});
+
 router.get('/:id/following', authMiddleware, (req, res) => {
   if (!canViewPrivateAccount(req.userId, req.params.id)) {
     return res.json({ users: [], isPrivateLocked: true });
