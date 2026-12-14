@@ -77,7 +77,7 @@ router.post('/notes', authMiddleware, (req, res) => {
   db.prepare(`
     INSERT INTO notes (id, user_id, post_id, content, music_tag, created_at, expires_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, req.userId, postId, content.slice(0, 100), musicTag, now, expiresAt);
+  `).run(id, req.userId, postId, content.slice(0, 280), musicTag, now, expiresAt);
 
   const note = db.prepare(`
     SELECT n.*, u.name AS author_name, u.username AS author_username, u.avatar AS author_avatar

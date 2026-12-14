@@ -2,7 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../db');
 const { authMiddleware } = require('../middleware/auth');
-const { upload } = require('../middleware/upload');
+const { uploadAny } = require('../middleware/upload');
 const { createNotification } = require('../utils/helpers');
 const { uploadMediaFile } = require('../utils/cloudMedia');
 const { sendWhatsAppMessage, sendTelegramMessage } = require('../utils/messagingOtp');
@@ -94,10 +94,10 @@ router.get('/:userId', authMiddleware, (req, res) => {
   res.json({ messages });
 });
 
-router.post('/:userId', authMiddleware, upload.single('media'), async (req, res) => {
+router.post('/:userId', authMiddleware, uploadAny.single('media'), async (req, res) => {
   try {
     const peerId = req.params.userId;
-    const content = (req.body.content || '').trim();
+    let content = (req.body.content || '').trim();
     const replyToId = req.body.replyToId || null;
 
     let mediaUrl = '';
@@ -106,6 +106,9 @@ router.post('/:userId', authMiddleware, upload.single('media'), async (req, res)
       const uploaded = await uploadMediaFile(req.file);
       mediaUrl = uploaded.url;
       mediaType = uploaded.mediaType;
+      if (mediaType === 'file' && !content && req.file.originalname) {
+        content = req.file.originalname;
+      }
     } else if (
       req.body.mediaUrl &&
       /^(\/api\/phase3\/telegram-file\/[A-Za-z0-9_-]+|https?:\/\/)/i.test(String(req.body.mediaUrl).trim())

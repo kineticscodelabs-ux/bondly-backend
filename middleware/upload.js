@@ -37,4 +37,9 @@ const upload = multer({
   limits: { fileSize: 50 * 1024 * 1024 } // 50MB
 });
 
-module.exports = { upload, uploadDir };
+const uploadAny = multer({
+  storage,
+  limits: { fileSize: 50 * 1024 * 1024 } // 50MB
+});
+
+module.exports = { upload, uploadAny, uploadDir };

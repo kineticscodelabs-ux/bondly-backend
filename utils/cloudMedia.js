@@ -79,7 +79,9 @@ async function uploadMediaFile(file) {
     ? 'video'
     : file.mimetype.startsWith('audio/')
     ? 'audio'
-    : 'image';
+    : file.mimetype.startsWith('image/')
+    ? 'image'
+    : 'file';
 
   if (isCloudinaryConfigured()) {
     try {
