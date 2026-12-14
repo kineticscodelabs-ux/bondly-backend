@@ -509,7 +509,8 @@ for (const col of [
   "ALTER TABLE groups ADD COLUMN pod_topic TEXT DEFAULT ''",
   "ALTER TABLE notes ADD COLUMN media_url TEXT DEFAULT ''",
   "ALTER TABLE notes ADD COLUMN media_type TEXT DEFAULT ''",
-  "ALTER TABLE notes ADD COLUMN file_name TEXT DEFAULT ''"
+  "ALTER TABLE notes ADD COLUMN file_name TEXT DEFAULT ''",
+  "ALTER TABLE notes ADD COLUMN files_json TEXT DEFAULT ''"
 ]) {
   try { db.exec(col); } catch {}
 }

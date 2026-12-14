@@ -52,55 +52,101 @@ router.post('/stories/:id/vote', authMiddleware, (req, res) => {
   res.json({ ok: true, votes });
 });
 
-// 4. Notes (Inbox Notes & Post/Vibe Notes)
+// 4. Notes (Only-Me Private 24h Notes & Multi-File Drops)
+function hydrateNoteRow(n) {
+  let files = [];
+  if (n.files_json) {
+    try { files = JSON.parse(n.files_json); } catch {}
+  }
+  if (files.length === 0 && n.media_url) {
+    files = [{ url: n.media_url, mediaType: n.media_type || 'file', fileName: n.file_name || 'File' }];
+  }
+  return { ...n, files };
+}
+
 router.get('/notes', authMiddleware, (req, res) => {
   const now = Date.now();
   const rows = db.prepare(`
     SELECT n.*, u.name AS author_name, u.username AS author_username, u.avatar AS author_avatar
     FROM notes n
     JOIN users u ON u.id = n.user_id
-    WHERE n.expires_at > ?
+    WHERE n.user_id = ? AND n.expires_at > ?
     ORDER BY n.created_at DESC
-  `).all(now);
-  res.json({ notes: rows });
+  `).all(req.userId, now);
+  res.json({ notes: rows.map(hydrateNoteRow) });
 });
 
-router.post('/notes', authMiddleware, uploadAny.single('media'), async (req, res) => {
-  try {
-    const content = (req.body.content || '').trim();
-    const musicTag = (req.body.musicTag || '').trim();
-    const postId = req.body.postId || null;
+router.post(
+  '/notes',
+  authMiddleware,
+  uploadAny.fields([
+    { name: 'media', maxCount: 1 },
+    { name: 'mediaFiles', maxCount: 10 }
+  ]),
+  async (req, res) => {
+    try {
+      const content = (req.body.content || '').trim();
+      const musicTag = (req.body.musicTag || '').trim();
+      const postId = req.body.postId || null;
 
-    let mediaUrl = '';
-    let mediaType = '';
-    let fileName = '';
-    if (req.file) {
-      const uploaded = await uploadMediaFile(req.file);
-      mediaUrl = uploaded.url;
-      mediaType = uploaded.mediaType;
-      fileName = req.file.originalname || '';
+      const rawFiles = [
+        ...(req.files?.media || []),
+        ...(req.files?.mediaFiles || [])
+      ];
+      const uploadedFiles = [];
+      for (const f of rawFiles) {
+        const up = await uploadMediaFile(f);
+        if (up?.url) {
+          uploadedFiles.push({
+            url: up.url,
+            mediaType: up.mediaType,
+            fileName: f.originalname || 'File'
+          });
+        }
+      }
+
+      if (!content && uploadedFiles.length === 0) {
+        return res.status(400).json({ error: 'Note cannot be empty' });
+      }
+
+      const first = uploadedFiles[0] || {};
+      const id = uuidv4();
+      const now = Date.now();
+      const expiresAt = now + 24 * 60 * 60 * 1000;
+      db.prepare(`
+        INSERT INTO notes (id, user_id, post_id, content, music_tag, media_url, media_type, file_name, files_json, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        req.userId,
+        postId,
+        content.slice(0, 280),
+        musicTag,
+        first.url || '',
+        first.mediaType || '',
+        first.fileName || '',
+        uploadedFiles.length > 0 ? JSON.stringify(uploadedFiles) : '',
+        now,
+        expiresAt
+      );
+
+      const row = db.prepare(`
+        SELECT n.*, u.name AS author_name, u.username AS author_username, u.avatar AS author_avatar
+        FROM notes n JOIN users u ON u.id = n.user_id WHERE n.id = ?
+      `).get(id);
+      res.status(201).json({ note: hydrateNoteRow(row) });
+    } catch (err) {
+      res.status(500).json({ error: err?.message || 'Failed to save note' });
     }
-
-    if (!content && !mediaUrl) {
-      return res.status(400).json({ error: 'Note cannot be empty' });
-    }
-
-    const id = uuidv4();
-    const now = Date.now();
-    const expiresAt = now + 24 * 60 * 60 * 1000;
-    db.prepare(`
-      INSERT INTO notes (id, user_id, post_id, content, music_tag, media_url, media_type, file_name, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, req.userId, postId, content.slice(0, 280), musicTag, mediaUrl, mediaType, fileName, now, expiresAt);
-
-    const note = db.prepare(`
-      SELECT n.*, u.name AS author_name, u.username AS author_username, u.avatar AS author_avatar
-      FROM notes n JOIN users u ON u.id = n.user_id WHERE n.id = ?
-    `).get(id);
-    res.status(201).json({ note });
-  } catch (err) {
-    res.status(500).json({ error: err?.message || 'Failed to save note' });
   }
+);
+
+router.delete('/notes/:id', authMiddleware, (req, res) => {
+  const note = db.prepare('SELECT id, user_id FROM notes WHERE id = ?').get(req.params.id);
+  if (!note) return res.status(404).json({ error: 'Note not found' });
+  if (note.user_id !== req.userId) return res.status(403).json({ error: 'Not authorized' });
+  db.prepare('DELETE FROM notes WHERE id = ?').run(note.id);
+  res.json({ deletedId: note.id });
 });
 
 // 5. Bondly Blend (Shared Vibe Feed between 2 friends)
